@@ -1,0 +1,16 @@
+{
+  "env_name": "baseline",
+  "config": {
+    "products": [
+      "iphone",
+      "ipad",
+      "macbook",
+      "apple_watch",
+      "airpods"
+    ],
+    "episode_length": 365,
+    "episodes": 150
+  },
+  "train_time": 2950.7083835601807,
+  "num_episodes": 150
+}

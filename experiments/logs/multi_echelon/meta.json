@@ -1,0 +1,16 @@
+{
+  "env_name": "multi_echelon",
+  "config": {
+    "products": [
+      "iphone",
+      "ipad",
+      "macbook",
+      "apple_watch",
+      "airpods"
+    ],
+    "episode_length": 365,
+    "episodes": 100
+  },
+  "train_time": 2165.56347322464,
+  "num_episodes": 100
+}

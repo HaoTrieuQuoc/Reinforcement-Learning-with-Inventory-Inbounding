@@ -1,0 +1,16 @@
+{
+  "env_name": "perishable",
+  "config": {
+    "products": [
+      "iphone",
+      "ipad",
+      "macbook",
+      "apple_watch",
+      "airpods"
+    ],
+    "episode_length": 365,
+    "episodes": 100
+  },
+  "train_time": 1930.3253843784332,
+  "num_episodes": 100
+}
