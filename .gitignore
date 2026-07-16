@@ -6,3 +6,4 @@
 .mcp.json__pycache__/
 *.pyc
 .agents/
+plans/
