@@ -1,0 +1,15 @@
+{
+  "warehouse_area_m2": 40.0,
+  "trained_max_area_occupied_m2": 11.250999450683594,
+  "area_invariant_holds": true,
+  "trained_avg_overstock_units": 3.6027398109436035,
+  "random_avg_overstock_units_per_seed": [
+    0.9260274171829224,
+    0.11506849527359009,
+    0.07397260516881943,
+    0.6931506991386414,
+    0.8109589219093323
+  ],
+  "random_avg_overstock_units": 0.5238355994224548,
+  "overstock_criterion_holds": false
+}

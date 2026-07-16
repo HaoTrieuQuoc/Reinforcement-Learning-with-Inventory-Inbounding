@@ -5,10 +5,6 @@ from config import *
 from env.advanced_demand_generator import HolidayDemandGenerator
 
 
-WAREHOUSE_CAPACITY = np.array([
-    500, 400, 200, 300, 800
-], dtype=np.float32)
-
 WAREHOUSE_INITIAL = np.array([
     150, 100, 50, 80, 200
 ], dtype=np.float32)
@@ -46,7 +42,7 @@ class MultiEchelonEnv(gym.Env):
         num_prods = NUM_PRODUCTS
         state_dim = (
             num_prods * 12
-            + 3
+            + 4
         )
 
         self.observation_space = spaces.Box(
@@ -71,16 +67,19 @@ class MultiEchelonEnv(gym.Env):
         num_prods = NUM_PRODUCTS
 
         retail_inv_norm = self.retail_inventory / MAX_CAPACITY
-        wh_inv_norm = self.warehouse_inventory / WAREHOUSE_CAPACITY
+        wh_area_occupied = self.warehouse_inventory * FOOTPRINT_M2
+        wh_area_norm = wh_area_occupied / WAREHOUSE_AREA_M2
         demand_norm = self.current_demand / 100.0
 
         in_transit_norm = (
             np.sum(self.in_transit, axis=0) / MAX_CAPACITY
         )
 
+        total_area_utilization = np.sum(wh_area_occupied) / WAREHOUSE_AREA_M2
+
         return np.concatenate([
             retail_inv_norm,
-            wh_inv_norm,
+            wh_area_norm,
             in_transit_norm,
             demand_norm,
             PURCHASE_COST / 50_000_000.0,
@@ -95,6 +94,7 @@ class MultiEchelonEnv(gym.Env):
                 self.daily_budget_remaining / DAILY_BUDGET,
                 self.transport_capacity_remaining / TRANSPORT_CAPACITY,
                 self.day / EPISODE_LENGTH,
+                total_area_utilization,
             ]
         ]).astype(np.float32)
 
@@ -115,7 +115,13 @@ class MultiEchelonEnv(gym.Env):
         self.current_demand = self.demand_generator.generate(0)
         self.done = False
 
-        return self._get_state()
+        state = self._get_state()
+        if len(state) != self.observation_space.shape[0]:
+            raise ValueError(
+                f"_get_state() length {len(state)} != declared "
+                f"observation_space shape {self.observation_space.shape[0]}"
+            )
+        return state
 
     def step(self, action):
         action = np.clip(
@@ -166,6 +172,19 @@ class MultiEchelonEnv(gym.Env):
             scale = TRANSPORT_CAPACITY / max(total_units_transferred, 1)
             transfer_to_retail = np.floor(transfer_to_retail * scale)
 
+        projected_area = np.sum(
+            (self.warehouse_inventory + order_to_wh) * FOOTPRINT_M2
+        )
+        if projected_area > WAREHOUSE_AREA_M2:
+            current_area = np.sum(self.warehouse_inventory * FOOTPRINT_M2)
+            available_area = max(WAREHOUSE_AREA_M2 - current_area, 0)
+            order_area = np.sum(order_to_wh * FOOTPRINT_M2)
+            if order_area > 0:
+                scale = available_area / order_area
+                order_to_wh = np.floor(order_to_wh * scale)
+            else:
+                order_to_wh = np.zeros_like(order_to_wh)
+
         order_cost = np.sum(order_to_wh * PURCHASE_COST)
         wh_transport_cost = np.sum(order_to_wh * WH_TRANSPORT_COST)
         retail_transport_cost = np.sum(
@@ -176,9 +195,6 @@ class MultiEchelonEnv(gym.Env):
         self.transport_capacity_remaining -= np.sum(order_to_wh)
 
         self.warehouse_inventory += order_to_wh
-        self.warehouse_inventory = np.minimum(
-            self.warehouse_inventory, WAREHOUSE_CAPACITY
-        )
 
         delivery_to_retail = self.in_transit[-1].copy()
         self.in_transit[1:] = self.in_transit[:-1]
@@ -211,12 +227,22 @@ class MultiEchelonEnv(gym.Env):
             shortage * SHORTAGE_PENALTY
         )
 
+        target_buffer = (
+            MIN_INVENTORY
+            + BUFFER_MULTIPLIER * AVG_DAILY_DEMAND * REPLENISHMENT_CYCLE_DAYS
+        )
+        overstock_units = np.maximum(
+            self.warehouse_inventory - target_buffer, 0
+        )
+        overstock_penalty = np.sum(overstock_units * OVERSTOCK_WEIGHT)
+
         total_cost_value = (
             order_cost
             + total_storage
             + wh_transport_cost
             + retail_transport_cost
             + shortage_penalty
+            + overstock_penalty
         )
 
         reward = -total_cost_value * REWARD_SCALE
@@ -230,6 +256,11 @@ class MultiEchelonEnv(gym.Env):
         self.current_demand = self.demand_generator.generate(self.day)
 
         next_state = self._get_state()
+        if len(next_state) != self.observation_space.shape[0]:
+            raise ValueError(
+                f"_get_state() length {len(next_state)} != declared "
+                f"observation_space shape {self.observation_space.shape[0]}"
+            )
 
         stockout_count = np.sum(
             self.retail_inventory < MIN_INVENTORY
@@ -244,12 +275,18 @@ class MultiEchelonEnv(gym.Env):
             "retail_transport_cost": retail_transport_cost,
             "transport_cost": wh_transport_cost + retail_transport_cost,
             "shortage_cost": shortage_penalty,
+            "overstock_penalty": overstock_penalty,
+            "overstock_units": np.sum(overstock_units),
             "total_cost": total_cost_value,
             "stockout": stockout_count,
             "stockout_ratio": stockout_count / NUM_PRODUCTS,
             "shortage_units": np.sum(shortage),
             "wh_inventory_level": np.mean(self.warehouse_inventory),
             "retail_inventory_level": np.mean(self.retail_inventory),
+            "wh_area_occupied_m2": np.sum(
+                self.warehouse_inventory * FOOTPRINT_M2
+            ),
+            "wh_area_total_m2": WAREHOUSE_AREA_M2,
         }
 
         return next_state, reward, self.done, info

@@ -1,2 +1,8 @@
 .DS_Store
 .venv
+.vscode 
+.claude
+.ck.json
+.mcp.json__pycache__/
+*.pyc
+.agents/

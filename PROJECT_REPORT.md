@@ -34,10 +34,10 @@ Xây dựng hệ thống quản lý tồn kho thông minh cho **cửa hàng bán
 
 `
 Mỗi ngày (1 time step):
-  1. Agent quan sát STATE: tồn kho, nhu cầu, chi phí, ngân sách
+  1. Agent quan sát STATE: tồn kho, nhu cầu, chi phí, ngân sách, diện tích kho
   2. Agent đưa ra ACTION: số lượng nhập cho 5 sản phẩm
-  3. Môi trường xử lý: kiểm tra ràng buộc -> nhập hàng -> bán hàng -> tính chi phí
-  4. REWARD = -(Procurement + Storage + Transport + Shortage)
+  3. Môi trường xử lý: kiểm tra ràng buộc (ngân sách, diện tích m²) -> nhập hàng -> bán hàng -> tính chi phí
+  4. REWARD = -(Procurement + Storage + Transport + Shortage + Overstock_Penalty)
   5. Lưu (s, a, r, s') vào Replay Buffer
   6. Agent học từ mini-batch ngẫu nhiên
 `
@@ -94,7 +94,7 @@ Reinforcement-Learning-with-Inventory-Inbounding/
 **Các tham số chính:**
 - PRODUCTS = [\"iphone\", \"ipad\", \"macbook\", \"apple_watch\", \"airpods\"]
 - INITIAL_INVENTORY = [50, 40, 20, 30, 60] (tồn đầu kỳ)
-- MAX_CAPACITY = [200, 150, 80, 120, 250] (sức chứa tối đa)
+- MAX_CAPACITY = [200, 150, 80, 120, 250] (sức chứa tối đa cửa hàng)
 - MIN_INVENTORY = [20, 15, 8, 10, 30] (tồn kho an toàn)
 - PURCHASE_COST = [25tr, 18tr, 35tr, 10tr, 4tr] VND (giá nhập thực tế)
 - PROCUREMENT_WEIGHT = [1.0, 0.9, 0.95, 0.85, 0.8] (trọng số alpha_f,l)
@@ -102,6 +102,12 @@ Reinforcement-Learning-with-Inventory-Inbounding/
 - TRANSPORT_COST = [50000, 40000, 70000, 25000, 10000] VND
 - SHORTAGE_PENALTY = [100K, 80K, 150K, 50K, 30K] VND
 - DAILY_BUDGET = 2 tỷ VND, TRANSPORT_CAPACITY = 150
+- **FOOTPRINT_M2** = [0.020, 0.035, 0.060, 0.010, 0.008] (m² chiếm dụng/đơn vị sản phẩm)
+- **WAREHOUSE_AREA_M2** = 40.0 (tổng diện tích kho trung tâm, m²)
+- **BUFFER_MULTIPLIER** = 1.5 (hệ số bộ đệm cho từng sản phẩm trước khi phạt overstock)
+- **OVERSTOCK_WEIGHT** = 2% * PURCHASE_COST (chi phí phạt cho tồn kho thừa, VND/đơn vị)
+- **AVG_DAILY_DEMAND** = [5, 3, 1, 2, 6] (nhu cầu trung bình mỗi ngày)
+- **REPLENISHMENT_CYCLE_DAYS** = 20 (số ngày bộ đệm kho phải dự trữ)
 - EPISODE_LENGTH = 365 ngày, REWARD_SCALE = 1e-8
 
 ### 3.2. env/inventory_env.py
@@ -147,7 +153,14 @@ Reinforcement-Learning-with-Inventory-Inbounding/
 
 ### 3.5. env/multi_echelon_env.py
 
-**Vai trò:** 2-tier (warehouse + retail). State 63 chiều, action 10 chiều, lead time 2 ngày.
+**Vai trò:** 2-tier (warehouse + retail). State 64 chiều (thêm total_area_utilization), action 10 chiều, lead time 2 ngày.
+
+**Ràng buộc mới:**
+- **Diện tích kho (m²):** Tổng area_occupied = sum(inventory * FOOTPRINT_M2) phải <= WAREHOUSE_AREA_M2. Thay thế ràng buộc số lượng đơn vị cũ.
+- **Phạt Overstock:** Mỗi sản phẩm tính target_buffer = MIN_INVENTORY + BUFFER_MULTIPLIER * AVG_DAILY_DEMAND * REPLENISHMENT_CYCLE_DAYS. Nếu warehouse_inventory > target_buffer, bị phạt OVERSTOCK_WEIGHT * (vượt quá).
+
+**Hàm Reward cập nhật:**
+Reward = -(Procurement_Cost + WH_Storage + Retail_Storage + Transport + Shortage_Penalty + **Overstock_Penalty**) * REWARD_SCALE
 
 ### 3.6. env/perishable_env.py
 
