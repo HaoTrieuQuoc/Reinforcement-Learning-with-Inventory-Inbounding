@@ -106,11 +106,11 @@ SHORTAGE_PENALTY = PURCHASE_COST * 0.10
 # steps and episode count. Selling a unit must recover its own order_cost
 # plus a margin, or ordering can never out-earn a shortage penalty.
 MARGIN_MULTIPLIER = np.array([
-    1.25,
-    1.25,
-    1.25,
-    1.25,
-    1.25
+    1.40,
+    1.40,
+    1.40,
+    1.40,
+    1.40
 ], dtype=np.float32)
 
 # ===================================

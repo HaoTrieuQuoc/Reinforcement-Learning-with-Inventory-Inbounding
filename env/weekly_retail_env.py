@@ -37,13 +37,7 @@ RETAIL_FOOTPRINT_M2 = np.array([
 RETAIL_STORE_AREA_M2 = 25.0   # backroom: initial stock ~87%
 
 # ---- Retail prices (VND) for revenue calculation ----
-RETAIL_PRICE = np.array([
-    30000000,   # iPhone   — purchase 25M + 20% margin
-    22000000,   # iPad     — purchase 18M + 22% margin
-    42000000,   # MacBook  — purchase 35M + 20% margin
-    14000000,   # Watch    — purchase 10M + 40% margin
-    6000000,    # AirPods  — purchase  4M + 50% margin
-], dtype=np.float32)
+RETAIL_PRICE = (PURCHASE_COST * MARGIN_MULTIPLIER).astype(np.float32)
 
 def _cap(x, hi):
     return np.minimum(np.maximum(x, 0), hi)
@@ -137,7 +131,8 @@ class WeeklyRetailEnv:
                 break
 
         total = week_costs["procurement"] + week_costs["storage"] + week_costs["shortage"]
-        reward = -total * REWARD_SCALE
+        profit = float(week_revenue - total)
+        reward = profit * REWARD_SCALE
 
         # build info
         retail_m2_used = np.sum(self.inventory * RETAIL_FOOTPRINT_M2)
