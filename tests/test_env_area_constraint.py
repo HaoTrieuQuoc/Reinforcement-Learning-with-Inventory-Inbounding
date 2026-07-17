@@ -1,32 +1,35 @@
-"""Phase 2 tests: area-based warehouse capacity constraint + overstock penalty."""
+"""Phase 2 tests: carton-based warehouse capacity constraint + overstock penalty."""
 
 import numpy as np
 import pytest
 
 import config
-from env.multi_echelon_env import MultiEchelonEnv, WAREHOUSE_AREA_M2 as ENV_WAREHOUSE_AREA_M2
+from env.multi_echelon_env import (
+    MultiEchelonEnv,
+    TOTAL_WAREHOUSE_CARTONS as ENV_TOTAL_WAREHOUSE_CARTONS,
+)
 
-AREA_TOL = 1e-3  # float32 rounding tolerance
+CARTON_TOL = 1e-3  # float32 rounding tolerance
 
 
-def _occupied_area(env):
-    return float(np.sum(env.warehouse_inventory * config.FOOTPRINT_M2))
+def _occupied_cartons(env):
+    return float(np.sum(env.warehouse_inventory / config.UNITS_PER_CARTON))
 
 
 # ---------------------------------------------------------------------------
-# 4. Hard invariant: area never exceeds WAREHOUSE_AREA_M2
+# 4. Hard invariant: cartons occupied never exceeds TOTAL_WAREHOUSE_CARTONS
 # ---------------------------------------------------------------------------
 
-def test_area_invariant_single_step_random_action():
+def test_carton_invariant_single_step_random_action():
     env = MultiEchelonEnv()
     env.reset()
     action = env.action_space.sample()
     env.step(action)
-    assert _occupied_area(env) <= config.WAREHOUSE_AREA_M2 + AREA_TOL
+    assert _occupied_cartons(env) <= config.TOTAL_WAREHOUSE_CARTONS + CARTON_TOL
 
 
 @pytest.mark.parametrize("policy", ["random", "max"])
-def test_area_invariant_full_episode(policy):
+def test_carton_invariant_full_episode(policy):
     env = MultiEchelonEnv()
     env.reset()
     rng = np.random.default_rng(0)
@@ -38,8 +41,8 @@ def test_area_invariant_full_episode(policy):
         else:
             action = env.action_space.high.copy()
         _, _, done, _ = env.step(action)
-        assert _occupied_area(env) <= config.WAREHOUSE_AREA_M2 + AREA_TOL, (
-            f"policy={policy} step={steps}: occupied area exceeded cap"
+        assert _occupied_cartons(env) <= config.TOTAL_WAREHOUSE_CARTONS + CARTON_TOL, (
+            f"policy={policy} step={steps}: occupied cartons exceeded cap"
         )
         steps += 1
     assert steps == config.EPISODE_LENGTH
@@ -84,6 +87,79 @@ def test_overstock_penalty_zero_when_within_target_buffer():
 
 
 # ---------------------------------------------------------------------------
+# 5b. Fill-efficiency bonus responsiveness
+# ---------------------------------------------------------------------------
+
+def test_fill_efficiency_bonus_positive_near_target_buffer():
+    env = MultiEchelonEnv()
+    env.reset()
+
+    target_buffer = (
+        config.MIN_INVENTORY
+        + config.BUFFER_MULTIPLIER * config.AVG_DAILY_DEMAND * config.REPLENISHMENT_CYCLE_DAYS
+    )
+    # 92.5% of target buffer sits at the peak of the fill-efficiency band.
+    env.warehouse_inventory = (target_buffer * 0.925).astype(np.float32)
+
+    action = np.zeros(env.action_space.shape[0], dtype=np.float32)
+    _, _, _, info = env.step(action)
+
+    assert info["fill_efficiency_bonus"] > 0
+    assert np.all(info["fill_efficiency_score"] > 0.95)
+
+
+def test_fill_efficiency_bonus_zero_when_warehouse_empty():
+    env = MultiEchelonEnv()
+    env.reset()
+    env.warehouse_inventory = np.zeros(config.NUM_PRODUCTS, dtype=np.float32)
+
+    action = np.zeros(env.action_space.shape[0], dtype=np.float32)
+    _, _, _, info = env.step(action)
+
+    assert info["fill_efficiency_bonus"] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_no_net_incentive_to_hold_inventory_beyond_target_buffer():
+    """The fill-efficiency bonus alone stays positive up to 115% of
+    target_buffer (see the triangular score in step()), so comparing bonus
+    vs. overstock_penalty in isolation is the wrong safety check — summed
+    over many days of sustained over-ordering the bonus can legitimately
+    outweigh the penalty, since "stay full" is supposed to pay out every
+    day it holds, unlike the occasional overstock hit. The actual invariant
+    that must hold (the one the hoarding-exploit history in config.py cares
+    about) is *marginal*: does going further over target_buffer ever pay
+    for itself net of storage cost? This replicates step()'s per-product
+    storage + overstock_penalty - fill_efficiency_bonus formula directly
+    and checks it strictly increases past the buffer, for every product."""
+    from env.multi_echelon_env import WH_STORAGE_COST
+
+    target_buffer = (
+        config.MIN_INVENTORY
+        + config.BUFFER_MULTIPLIER * config.AVG_DAILY_DEMAND * config.REPLENISHMENT_CYCLE_DAYS
+    )
+
+    def net_daily_cost(inv, i):
+        buffer = target_buffer[i]
+        overstock_units = max(inv - buffer, 0)
+        overstock_penalty = overstock_units * config.OVERSTOCK_WEIGHT[i]
+        utilization = inv / buffer
+        score = max(0.0, 1.0 - abs(utilization - 0.925) / 0.925)
+        bonus = score * (0.15 * buffer) * config.FILL_EFFICIENCY_WEIGHT[i]
+        storage = inv * WH_STORAGE_COST[i]
+        return storage + overstock_penalty - bonus
+
+    for i in range(config.NUM_PRODUCTS):
+        buffer = target_buffer[i]
+        cost_at_buffer = net_daily_cost(buffer, i)
+        cost_30pct_over = net_daily_cost(buffer * 1.3, i)
+        assert cost_30pct_over > cost_at_buffer, (
+            f"product {i}: holding 30% over target_buffer is net-cheaper "
+            "than holding exactly at it — fill-efficiency bonus is "
+            "overpowering the overstock deterrent"
+        )
+
+
+# ---------------------------------------------------------------------------
 # 6. Observation shape consistency
 # ---------------------------------------------------------------------------
 
@@ -103,19 +179,25 @@ def test_observation_shape_consistency_across_resets_and_steps():
 
 
 # ---------------------------------------------------------------------------
-# 7. Boundary: order exactly filling remaining area is accepted unscaled;
-#    one unit over gets scaled down.
+# 7. Boundary: order exactly filling remaining capacity is accepted
+#    unscaled; one unit over gets scaled down.
 # ---------------------------------------------------------------------------
 
-def test_boundary_order_exactly_fills_area_accepted_unscaled():
+def test_boundary_order_exactly_fills_cartons_accepted_unscaled():
     env = MultiEchelonEnv()
     env.reset()
 
-    footprint0 = config.FOOTPRINT_M2[0]
+    # Cap is enforced per product (config.PER_PRODUCT_CARTON_CAP), not
+    # against the aggregate TOTAL_WAREHOUSE_CARTONS — a single product can
+    # only fill its own carton share, so the boundary here is product 0's
+    # own cap, not the warehouse-wide total (see PER_PRODUCT_CARTON_CAP's
+    # config.py comment for why the aggregate-only cap was replaced).
+    units_per_carton0 = config.UNITS_PER_CARTON[0]
+    cap0 = config.PER_PRODUCT_CARTON_CAP[0]
     # Leave exactly enough room for a 5-unit order of product 0.
     available_units = 5
-    available_area = available_units * footprint0
-    inv0 = (config.WAREHOUSE_AREA_M2 - available_area) / footprint0
+    available_cartons = available_units / units_per_carton0
+    inv0 = (cap0 - available_cartons) * units_per_carton0
 
     env.warehouse_inventory = np.array(
         [inv0, 0, 0, 0, 0], dtype=np.float32
@@ -123,24 +205,25 @@ def test_boundary_order_exactly_fills_area_accepted_unscaled():
     before = env.warehouse_inventory.copy()
 
     action = np.zeros(env.action_space.shape[0], dtype=np.float32)
-    action[0] = available_units  # order exactly fills remaining area
+    action[0] = available_units  # order exactly fills remaining capacity
 
     env.step(action)
 
     delivered = env.warehouse_inventory[0] - before[0]
     assert delivered == pytest.approx(available_units, abs=1e-3)
-    assert _occupied_area(env) <= config.WAREHOUSE_AREA_M2 + AREA_TOL
-    assert _occupied_area(env) == pytest.approx(config.WAREHOUSE_AREA_M2, abs=1e-2)
+    assert _occupied_cartons(env) <= config.TOTAL_WAREHOUSE_CARTONS + CARTON_TOL
+    assert _occupied_cartons(env) == pytest.approx(cap0, abs=1e-2)
 
 
 def test_boundary_order_one_unit_over_gets_scaled_down():
     env = MultiEchelonEnv()
     env.reset()
 
-    footprint0 = config.FOOTPRINT_M2[0]
+    units_per_carton0 = config.UNITS_PER_CARTON[0]
+    cap0 = config.PER_PRODUCT_CARTON_CAP[0]
     available_units = 5
-    available_area = available_units * footprint0
-    inv0 = (config.WAREHOUSE_AREA_M2 - available_area) / footprint0
+    available_cartons = available_units / units_per_carton0
+    inv0 = (cap0 - available_cartons) * units_per_carton0
 
     env.warehouse_inventory = np.array(
         [inv0, 0, 0, 0, 0], dtype=np.float32
@@ -154,7 +237,7 @@ def test_boundary_order_one_unit_over_gets_scaled_down():
 
     delivered = env.warehouse_inventory[0] - before[0]
     assert delivered < available_units + 1
-    assert _occupied_area(env) <= config.WAREHOUSE_AREA_M2 + AREA_TOL
+    assert _occupied_cartons(env) <= config.TOTAL_WAREHOUSE_CARTONS + CARTON_TOL
 
 
 # ---------------------------------------------------------------------------
@@ -209,8 +292,9 @@ def test_compounding_scale_does_not_floor_nonzero_order_to_zero():
     env = MultiEchelonEnv()
     env.reset()
 
-    idx = 4  # airpods: cheap footprint, tightest per-product budget
-    footprint = config.FOOTPRINT_M2[idx]
+    idx = 4  # airpods: many units/carton, tightest per-product budget
+    units_per_carton = config.UNITS_PER_CARTON[idx]
+    cap_idx = config.PER_PRODUCT_CARTON_CAP[idx]
     per_product_budget = config.PER_PRODUCT_BUDGET[idx]
     purchase_cost = config.PURCHASE_COST[idx]
 
@@ -219,12 +303,13 @@ def test_compounding_scale_does_not_floor_nonzero_order_to_zero():
     budget_cap_units = int(per_product_budget // purchase_cost)
     assert budget_cap_units >= 1
 
-    # Leave just enough remaining area for ~1.5 units, so the area scale
-    # (applied after the budget scale, to the already-reduced order)
-    # still leaves room for exactly 1 unit.
-    available_area = footprint * 1.5
+    # Leave just enough remaining carton capacity (against this product's
+    # own PER_PRODUCT_CARTON_CAP, not the aggregate total) for ~1.5 units,
+    # so the carton scale (applied after the budget scale, to the already-
+    # reduced order) still leaves room for exactly 1 unit.
+    available_cartons = 1.5 / units_per_carton
     inv = np.zeros(config.NUM_PRODUCTS, dtype=np.float32)
-    inv[idx] = (config.WAREHOUSE_AREA_M2 - available_area) / footprint
+    inv[idx] = (cap_idx - available_cartons) * units_per_carton
     env.warehouse_inventory = inv
     before = env.warehouse_inventory.copy()
 
@@ -235,6 +320,6 @@ def test_compounding_scale_does_not_floor_nonzero_order_to_zero():
 
     delivered = env.warehouse_inventory[idx] - before[idx]
     assert delivered >= 1, (
-        "compounding budget+area scaling floored a viable nonzero order to zero"
+        "compounding budget+carton scaling floored a viable nonzero order to zero"
     )
-    assert _occupied_area(env) <= config.WAREHOUSE_AREA_M2 + AREA_TOL
+    assert _occupied_cartons(env) <= cap_idx + CARTON_TOL

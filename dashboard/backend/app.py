@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
+import config
 from dashboard.backend import rollout
 
 VITE_DEV_ORIGIN = "http://localhost:5173"
@@ -30,7 +31,7 @@ app.add_middleware(
 )
 
 _records: list[dict] | None = None
-_allocated_m2: list[float] | None = None
+_allocated_cartons: list[float] | None = None
 
 
 def _get_cached_rollout():
@@ -38,11 +39,11 @@ def _get_cached_rollout():
     lifetime — every connection/reconnect replays the same cached array
     rather than triggering a new rollout (plan.md Research Summary item 5).
     """
-    global _records, _allocated_m2
+    global _records, _allocated_cartons
     if _records is None:
         _records = rollout.run_rollout()
-        _allocated_m2 = rollout.compute_allocated_m2().tolist()
-    return _records, _allocated_m2
+        _allocated_cartons = rollout.compute_allocated_cartons().tolist()
+    return _records, _allocated_cartons
 
 
 @app.on_event("startup")
@@ -58,7 +59,7 @@ async def stream_simulation(
     from_day: int | None = Query(default=None),
     interval_ms: int = Query(default=DEFAULT_INTERVAL_MS),
 ):
-    records, allocated_m2 = _get_cached_rollout()
+    records, allocated_cartons = _get_cached_rollout()
     await websocket.accept()
 
     start_index = 0
@@ -72,7 +73,10 @@ async def stream_simulation(
         "type": "metadata",
         "total_days": len(records),
         "product_labels": rollout.PRODUCT_LABELS,
-        "allocated_m2": allocated_m2,
+        "allocated_cartons": allocated_cartons,
+        "rack_groups": rollout.RACK_GROUPS,
+        "rack_capacity_cartons": config.RACK_CAPACITY_CARTONS,
+        "holidays": rollout.HOLIDAYS,
     })
 
     try:

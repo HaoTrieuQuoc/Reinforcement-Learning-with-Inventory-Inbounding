@@ -27,21 +27,46 @@ PRODUCT_LABELS = ["iPhone", "iPad", "MacBook", "Apple Watch", "AirPods"]
 
 DEFAULT_SEED = 42
 
+# Which products appear on each physical rack in the dashboard's 3D view.
+# Purely a rendering grouping (config.NUM_RACKS_VISUAL / RACK_CAPACITY_CARTONS)
+# — the env has no notion of per-rack capacity, only a total carton budget.
+# All 3 racks carry all 5 products side by side (not one rack per product):
+# a real warehouse rack holds a mix of goods, not a single SKU, so each
+# product's pallets are split evenly across all NUM_RACKS_VISUAL racks
+# (see main.js's buildRoom/syncRackPallets, which divides each product's
+# count by len(RACK_GROUPS) accordingly) instead of being confined to one
+# dedicated rack.
+RACK_GROUPS = [
+    {"rack": i, "label": label, "product_indices": list(range(config.NUM_PRODUCTS))}
+    for i, label in enumerate(["Rack A", "Rack B", "Rack C"][:config.NUM_RACKS_VISUAL])
+]
+
+# Static holiday/event windows the demand generator applies a multiplier
+# around (env/advanced_demand_generator.py's HolidayDemandGenerator.holidays)
+# — not derived from the seeded rollout itself, just the fixed calendar the
+# generator always uses. Exposed so the frontend can mark these days on the
+# scrub bar without duplicating the day/width table by hand.
+HOLIDAYS = [
+    {"day": day, "name": info["name"], "width": info["width"]}
+    for day, info in HolidayDemandGenerator().holidays.items()
+]
+
 _TARGET_BUFFER = (
     config.MIN_INVENTORY
     + config.BUFFER_MULTIPLIER * config.AVG_DAILY_DEMAND * config.REPLENISHMENT_CYCLE_DAYS
 )
 
 
-def compute_allocated_m2() -> np.ndarray:
-    """Per-product share of WAREHOUSE_AREA_M2.
+def compute_allocated_cartons() -> np.ndarray:
+    """Per-product share of TOTAL_WAREHOUSE_CARTONS.
 
-    Same formula as ui/app.py's ALLOCATED_M2 (config.py's footprint-weighted
-    target-buffer split), recomputed locally rather than imported — per
-    FR-08's isolation intent (no shared code between the two dashboards).
+    Reads config.PER_PRODUCT_CARTON_CAP directly rather than recomputing the
+    split locally: that constant is now the actual hard cap
+    env/multi_echelon_env.py enforces per product (see its comment for why
+    an aggregate-only cap let one product monopolize the whole warehouse),
+    so the dashboard must show the same numbers the agent is bound by.
     """
-    buffer_area_weight = _TARGET_BUFFER * config.FOOTPRINT_M2
-    return config.WAREHOUSE_AREA_M2 * buffer_area_weight / np.sum(buffer_area_weight)
+    return config.PER_PRODUCT_CARTON_CAP
 
 
 def compute_overstock_per_product(warehouse_inventory: np.ndarray) -> np.ndarray:
@@ -87,13 +112,14 @@ def run_rollout(seed: int = DEFAULT_SEED) -> list[dict]:
     Each record is a dict with keys:
         day: int (1-indexed, 1..config.EPISODE_LENGTH)
         warehouse_inventory: list[float], per product
-        wh_area_occupied_m2: float, total
-        wh_area_occupied_per_product_m2: list[float], per product
+        wh_cartons_occupied: float, total
+        wh_cartons_occupied_per_product: list[float], per product
         overstock_units_per_product: list[float], per product
         overstock_units_total: float (sum of the above)
         overstock_units_total_env: float (info["overstock_units"], for
             cross-checking overstock_units_total against the env's own
             aggregate)
+        fill_efficiency_score_per_product: list[float], per product
         daily_cost: float (info["total_cost"])
         cumulative_cost: float (running sum of daily_cost)
         stockout: int (info["stockout"])
@@ -111,18 +137,21 @@ def run_rollout(seed: int = DEFAULT_SEED) -> list[dict]:
 
         warehouse_inventory = env.warehouse_inventory.copy()
         overstock_per_product = compute_overstock_per_product(warehouse_inventory)
-        area_per_product = warehouse_inventory * config.FOOTPRINT_M2
+        cartons_per_product = warehouse_inventory / config.UNITS_PER_CARTON
         daily_cost = float(info["total_cost"])
         cumulative_cost += daily_cost
 
         records.append({
             "day": len(records) + 1,
             "warehouse_inventory": warehouse_inventory.tolist(),
-            "wh_area_occupied_m2": float(info["wh_area_occupied_m2"]),
-            "wh_area_occupied_per_product_m2": area_per_product.tolist(),
+            "wh_cartons_occupied": float(info["wh_cartons_occupied"]),
+            "wh_cartons_occupied_per_product": cartons_per_product.tolist(),
             "overstock_units_per_product": overstock_per_product.tolist(),
             "overstock_units_total": float(np.sum(overstock_per_product)),
             "overstock_units_total_env": float(info["overstock_units"]),
+            "fill_efficiency_score_per_product": np.asarray(
+                info["fill_efficiency_score"]
+            ).tolist(),
             "daily_cost": daily_cost,
             "cumulative_cost": cumulative_cost,
             "stockout": int(info["stockout"]),

@@ -1,5 +1,5 @@
-"""Phase 3 tests: trained agent respects area cap and reduces overstock,
-using the existing outputs/actor.pth checkpoint (no retraining)."""
+"""Phase 3 tests: trained agent respects carton cap and reduces overstock,
+using the outputs/actor.pth checkpoint currently on disk."""
 
 import os
 
@@ -43,7 +43,7 @@ def _run_episode(env, policy_fn, seed=None):
     return records
 
 
-def test_trained_agent_never_exceeds_area_cap_over_full_episode():
+def test_trained_agent_never_exceeds_carton_cap_over_full_episode():
     env = MultiEchelonEnv()
     agent = _load_agent(env)
 
@@ -53,21 +53,9 @@ def test_trained_agent_never_exceeds_area_cap_over_full_episode():
 
     assert len(records) == config.EPISODE_LENGTH
     for r in records:
-        assert r["wh_area_occupied_m2"] <= config.WAREHOUSE_AREA_M2 + 1e-3
+        assert r["wh_cartons_occupied"] <= config.TOTAL_WAREHOUSE_CARTONS + 1e-3
 
 
-@pytest.mark.xfail(
-    reason=(
-        "Known limitation, accepted 2026-07-16: trained agent batch-orders "
-        "MacBook in periodic bursts (inventory returns to 0 between orders, "
-        "unlike the earlier AirPods permanent-hoarding exploit this test was "
-        "written to catch), which trips this daily-average comparison against "
-        "a uniform-random baseline. Cost/stockout are near-baseline "
-        "(156.1M vs 152.1M VND/day, 0% stockout) so the tradeoff was accepted "
-        "as-is rather than continuing to retune the reward. See plan.md."
-    ),
-    strict=True,
-)
 def test_trained_agent_overstock_lower_than_random_policy():
     env_trained = MultiEchelonEnv()
     agent = _load_agent(env_trained)

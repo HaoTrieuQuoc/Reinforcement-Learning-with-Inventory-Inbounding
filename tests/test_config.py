@@ -1,4 +1,4 @@
-"""Phase 1 tests: area-based warehouse footprint config values."""
+"""Phase 1 tests: carton-based warehouse capacity config values."""
 
 import numpy as np
 
@@ -6,8 +6,9 @@ import config
 from env.multi_echelon_env import WAREHOUSE_INITIAL
 
 
-def test_footprint_m2_length_matches_num_products():
-    assert len(config.FOOTPRINT_M2) == config.NUM_PRODUCTS
+def test_units_per_carton_length_matches_num_products():
+    assert len(config.UNITS_PER_CARTON) == config.NUM_PRODUCTS
+    assert np.all(config.UNITS_PER_CARTON > 0)
 
 
 def test_buffer_multiplier_length_matches_num_products():
@@ -22,11 +23,11 @@ def test_avg_daily_demand_length_matches_num_products():
     assert len(config.AVG_DAILY_DEMAND) == config.NUM_PRODUCTS
 
 
-def test_warehouse_area_m2_is_positive_scalar():
-    assert np.isscalar(config.WAREHOUSE_AREA_M2) or isinstance(
-        config.WAREHOUSE_AREA_M2, (int, float)
+def test_total_warehouse_cartons_is_positive_scalar():
+    assert np.isscalar(config.TOTAL_WAREHOUSE_CARTONS) or isinstance(
+        config.TOTAL_WAREHOUSE_CARTONS, (int, float)
     )
-    assert config.WAREHOUSE_AREA_M2 > 0
+    assert config.TOTAL_WAREHOUSE_CARTONS > 0
 
 
 def test_replenishment_cycle_days_is_positive_scalar():

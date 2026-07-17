@@ -76,12 +76,41 @@ TRANSPORT_COST = np.array([
     10000
 ], dtype=np.float32)
 
-SHORTAGE_PENALTY = np.array([
-    100000,
-    80000,
-    150000,
-    50000,
-    30000
+# Cost (VND) charged per unit of unmet retail demand per day. Originally a
+# flat few hundred thousand VND/unit — roughly 1/250th of PURCHASE_COST
+# (below, ~10-35M VND/unit). That ratio made "run the warehouse to zero
+# and never reorder" the agent's rational optimum: eating the shortage
+# penalty for hundreds of days in a row was cheaper than one restock, so
+# the trained policy (verified via a full 365-day rollout) drained all 5
+# products' warehouse stock within the first ~45 days and produced 63
+# stockout days with zero reorders for the rest of the episode — the
+# warehouse only ever emptied, never refilled, exactly the "chỉ đưa hàng
+# ra, không nhập vào" behavior the dashboard surfaced. A stockout is worse
+# than excess stock (lost sale vs. a holding cost), so this is priced
+# above OVERSTOCK_WEIGHT's 2% of PURCHASE_COST, not below it: 10% per
+# unit/day makes ~10 days of shortage cost as much as one restock,
+# forcing the agent to reorder promptly instead of coasting on the
+# penalty. Re-verify against a full rollout after retraining.
+SHORTAGE_PENALTY = PURCHASE_COST * 0.10
+
+# Selling price as a multiplier of PURCHASE_COST (a 25% retail markup, typical
+# for consumer electronics distribution). Every step() previously debited
+# order_cost (100% of PURCHASE_COST) with NO offsetting credit when that unit
+# was later sold, while shortage_penalty was only 10% of PURCHASE_COST. That
+# made "never order, eat the shortage penalty" the reward-optimal policy for
+# every product: ordering 1 unit cost 1.0x normalized reward, a missed sale
+# cost only 0.1x — a 10:1 ratio no amount of extra training could overturn,
+# since it was the true optimum, not an exploration failure. Verified via a
+# fixed-seed rollout showing 4/5 single-product agents converged to ~1
+# unit/order regardless of demand or MAX_ORDER, even after doubling warm-up
+# steps and episode count. Selling a unit must recover its own order_cost
+# plus a margin, or ordering can never out-earn a shortage penalty.
+MARGIN_MULTIPLIER = np.array([
+    1.25,
+    1.25,
+    1.25,
+    1.25,
+    1.25
 ], dtype=np.float32)
 
 # ===================================
@@ -118,30 +147,78 @@ MAX_ORDER = np.array([
 
 MIN_ORDER = np.zeros(NUM_PRODUCTS, dtype=np.float32)
 
+# Fraction a raw continuous order action must clear before env/single_product_env.py's
+# step() rounds it up to a real unit, instead of down to 0. Default 0.5 (standard
+# round-half-up) works fine for products whose optimal daily order sits well above 1
+# unit. MacBook (MAX_ORDER=20, the smallest of the 5) doesn't: after splitting into
+# per-product SAC agents (see env/single_product_env.py's module docstring), 4/5
+# products learned real oscillating reorder behavior, but MacBook's deterministic
+# policy converged to a raw order action that hovered at 0.15-0.49 across a full
+# 365-day rollout, retrained with 2x the episodes and still never crossed 0.5. Root
+# cause: rounding happens INSIDE step(), before reward is computed, so raw actions
+# 0.1 and 0.49 both round to 0 and yield an IDENTICAL reward — the critic never sees
+# any difference between them, so there's no gradient pushing the actor past the
+# threshold once it lands in that dead zone. Lowering MacBook's threshold shrinks
+# that dead zone (0 to 0.3 instead of 0 to 0.5) without touching the other 4
+# products, whose policies already learned confidently above 0.5.
+ORDER_ROUND_THRESHOLD = np.array([0.5, 0.5, 0.3, 0.5, 0.5], dtype=np.float32)
+
 EPISODE_LENGTH = 365
 
 REWARD_SCALE = 1e-8
 
+# Scale applied to the PER-PRODUCT-NORMALIZED cost (see
+# env/multi_echelon_env.py step()'s cost_per_product / PURCHASE_COST sum)
+# used to compute the actual training reward. Distinct from REWARD_SCALE
+# above, which only scales the raw-VND total_cost_value still reported in
+# info["total_cost"] for the dashboard/eval — not used for the reward
+# itself anymore. Once every cost term is divided by its own product's
+# PURCHASE_COST, the resulting sum is already O(1-100) per day (e.g.
+# order_cost_pp/PURCHASE_COST collapses to exactly order_to_wh, a raw
+# unit count), not O(1e9), so no 1e-8-scale factor is needed — 1.0 keeps
+# the reward in a range SAC's entropy tuning and Q-value targets handle
+# comfortably without under- or over-scaling.
+REWARD_SCALE_NORM = 1.0
+
 # ===================================
-# WAREHOUSE FOOTPRINT (AREA-BASED CAPACITY)
+# WAREHOUSE CAPACITY (CARTON-BASED)
 # ===================================
 
-# m^2 occupied per unit of inventory. Estimates pending real measurements
-# from the physical warehouse; revisit once actual product dimensions
-# and shelving/packaging overhead are available.
-FOOTPRINT_M2 = np.array([
-    0.020,
-    0.035,
-    0.060,
-    0.010,
-    0.008
+# How many product units fit in one shipping/storage carton. Set directly
+# from the business's real per-product case sizes (one carton = one fixed
+# unit count per product), replacing the earlier footprint-derived estimate.
+UNITS_PER_CARTON = np.array([
+    20,  # iphone
+    15,  # ipad
+    10,  # macbook
+    40,  # apple_watch
+    30,  # airpods
 ], dtype=np.float32)
 
-# Total warehouse floor area (m^2) available for inventory storage.
-# Deliberately tighter than the old unit-count WAREHOUSE_CAPACITY's
-# implied footprint total (~45.4 m^2), forcing the agent to trade off
-# space across products instead of treating capacity as unlimited.
-WAREHOUSE_AREA_M2 = 40.0
+# Physical carton capacity of the warehouse as a whole (not per-rack — the
+# dashboard's 3-rack visual grouping is a rendering choice, independent of
+# this constant). Sized to roughly 1.8x the aggregate target buffer (see
+# target_buffer in env/multi_echelon_env.py step()) — a real but generous
+# backstop against extreme hoarding. Recomputed after UNITS_PER_CARTON was
+# switched to real per-product case sizes above: those larger carton sizes
+# drop the aggregate buffer from ~83 to ~28 cartons, so this constant was
+# rescaled from 150 to ~50 to keep the same 1.8x ratio — leaving the old
+# value at 150 would have loosened the hard cap to ~5.4x the buffer instead,
+# letting the agent hoard far more before hitting the wall. The per-product
+# OVERSTOCK_WEIGHT penalty (below) is the primary lever against hoarding;
+# this constant is a hard wall, not the main disincentive. Retune again
+# after the next post-migration rollout, same as OVERSTOCK_WEIGHT's own
+# tuning history.
+TOTAL_WAREHOUSE_CARTONS = 50.0
+
+# Number of pallet racks the dashboard renders (multiple products share a
+# rack's compartments — see dashboard/frontend/src/roomLayout.js). Purely
+# a visualization constant; the env has no notion of per-rack capacity.
+NUM_RACKS_VISUAL = 3
+
+# Pallet slots displayed per rack (6 tiers x 3 slots) — matches the fixed
+# pallet grid built in dashboard/frontend/src/main.js. Purely visual.
+RACK_CAPACITY_CARTONS = 18
 
 # Per-product multiplier on (MIN_INVENTORY + demand-based buffer) used to
 # size each product's "acceptable" warehouse stock level before the
@@ -176,7 +253,36 @@ BUFFER_MULTIPLIER = np.array([
 # gap the first time.
 OVERSTOCK_WEIGHT = PURCHASE_COST * 0.02
 
-# Static approximation of average daily demand per product, mirroring
+# Bonus (VND) awarded per unit of warehouse inventory when a product sits
+# in the "well-filled" zone of its own target buffer (85%-100% utilization
+# — see fill_efficiency_score in env/multi_echelon_env.py step(), which
+# also scales this by 15% of target_buffer to keep the resulting bonus in
+# the same order of magnitude as a typical overstock_penalty hit). Set to
+# 30% of OVERSTOCK_WEIGHT so the bonus for filling up stays meaningfully
+# smaller than the penalty for going over — an equal-or-larger bonus would
+# make "hoard right up to the wall, eat the occasional overstock tick"
+# profitable again, the same failure mode OVERSTOCK_WEIGHT's tuning
+# history (above) already had to correct for. Deliberately keyed to each
+# product's *own* target_buffer (same denominator OVERSTOCK_WEIGHT uses),
+# not the aggregate TOTAL_WAREHOUSE_CARTONS — an aggregate-fill bonus
+# would let the agent max out cheap-to-store products to look "full"
+# while starving others, reopening that same exploit from a different
+# angle.
+FILL_EFFICIENCY_WEIGHT = OVERSTOCK_WEIGHT * 0.3
+
+# Cost (VND) charged per unit warehouse inventory sits below MIN_INVENTORY.
+# Symmetric counterpart to OVERSTOCK_WEIGHT — same per-unit rate, mirrored
+# to the empty side of the target range instead of the full side. Added
+# because a full-episode rollout showed the trained agent had no real
+# incentive to keep the warehouse stocked at all: shortage_penalty only
+# fires on an actual RETAIL stockout, and fill_efficiency_bonus tapers to
+# zero right at 0 warehouse units, so for expensive products (iPhone,
+# iPad) with a large enough initial retail buffer, draining the warehouse
+# to 0 once and never reordering again was cost-free for the rest of the
+# 365-day episode. This makes an empty warehouse cost something directly,
+# independent of whether retail has happened to run out yet.
+UNDERSTOCK_WEIGHT = OVERSTOCK_WEIGHT
+
 # HolidayDemandGenerator.mean in env/advanced_demand_generator.py (the
 # default demand generator). The generator's true running mean isn't
 # otherwise exposed, so this is a fixed snapshot used only for sizing
@@ -195,3 +301,29 @@ AVG_DAILY_DEMAND = np.array([
 # do not alias the two. This constant sizes warehouse-level stock, not
 # transit time.
 REPLENISHMENT_CYCLE_DAYS = 20
+
+# Per-product carton budget: each product's target-buffer share of
+# TOTAL_WAREHOUSE_CARTONS. This is the ACTUAL hard cap env/multi_echelon_env.py
+# enforces per product (not just an aggregate total) — a full-rollout check
+# after the carton-size migration showed why an aggregate-only cap fails:
+# the trained agent found it profitable to hoard AirPods (its cheapest
+# PURCHASE_COST) up to the entire 50-carton aggregate ceiling by itself
+# (reaching 1499 units, ~50 cartons), which silently zeroed out every other
+# product's order every day for the rest of the episode — the aggregate cap
+# in step() scales order_to_wh toward zero once ANY product's hoarding fills
+# it, with no mechanism stopping one product from taking the whole budget.
+# The other 4 products drained to 0 by day ~30 and produced 209 stockout
+# days (a 76-day unbroken streak) despite SHORTAGE_PENALTY being correctly
+# priced — the agent wasn't choosing to skip reordering, it was physically
+# blocked from ever doing so. Giving each product its own slice of the
+# budget (same split the dashboard already uses for its allocated_cartons
+# display, so this makes it the actual enforced constraint instead of just
+# a rendering number) closes that loophole: hoarding one product can no
+# longer starve the others of warehouse space.
+_TARGET_BUFFER_ALL = (
+    MIN_INVENTORY + BUFFER_MULTIPLIER * AVG_DAILY_DEMAND * REPLENISHMENT_CYCLE_DAYS
+)
+_BUFFER_CARTONS_ALL = _TARGET_BUFFER_ALL / UNITS_PER_CARTON
+PER_PRODUCT_CARTON_CAP = (
+    TOTAL_WAREHOUSE_CARTONS * _BUFFER_CARTONS_ALL / np.sum(_BUFFER_CARTONS_ALL)
+).astype(np.float32)

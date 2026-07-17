@@ -10,14 +10,15 @@ from agent.sac_alphalr import SACAlphaLR
 
 PRODUCT_LABELS = ["iPhone", "iPad", "MacBook", "Apple Watch", "AirPods"]
 
-# Per-product share of WAREHOUSE_AREA_M2, allocated proportionally to each
-# product's footprint-weighted target buffer (the same buffer the overstock
-# penalty targets in env/multi_echelon_env.py) — the warehouse has no other
-# per-product sub-partition, so this is the most meaningful "allocated m²"
-# split, and it sums exactly to WAREHOUSE_AREA_M2 by construction.
+# Per-product share of TOTAL_WAREHOUSE_CARTONS, allocated proportionally to
+# each product's carton-weighted target buffer (the same buffer the
+# overstock penalty targets in env/multi_echelon_env.py) — the warehouse
+# has no other per-product sub-partition, so this is the most meaningful
+# "allocated cartons" split, and it sums exactly to TOTAL_WAREHOUSE_CARTONS
+# by construction.
 _target_buffer = MIN_INVENTORY + BUFFER_MULTIPLIER * AVG_DAILY_DEMAND * REPLENISHMENT_CYCLE_DAYS
-_buffer_area_weight = _target_buffer * FOOTPRINT_M2
-ALLOCATED_M2 = WAREHOUSE_AREA_M2 * _buffer_area_weight / np.sum(_buffer_area_weight)
+_buffer_cartons_weight = _target_buffer / UNITS_PER_CARTON
+ALLOCATED_CARTONS = TOTAL_WAREHOUSE_CARTONS * _buffer_cartons_weight / np.sum(_buffer_cartons_weight)
 
 st.set_page_config(page_title="Apple Store Inventory AI", page_icon="🍎", layout="wide")
 
@@ -77,7 +78,7 @@ def run_sim(days):
             "wh_inv": float(info.get("wh_inventory_level",0)),
             "shortage_units": int(info.get("shortage_units",0)),
             "wh_inv_per_product": env.warehouse_inventory.copy(),
-            "wh_area_occupied_m2": float(info.get("wh_area_occupied_m2", 0)),
+            "wh_cartons_occupied": float(info.get("wh_cartons_occupied", 0)),
         })
         s = ns
     return recs
@@ -142,7 +143,7 @@ if not run:
     st.markdown("<div class='section'>🗺️ Sơ đồ chuỗi cung ứng</div>", unsafe_allow_html=True)
     col1, col2, col3, col4 = st.columns(4)
     with col1: st.markdown("<div class='distributor' style='padding:24px;'><div style='font-size:2rem;'>🏭</div><div style='font-size:1rem;font-weight:700;'>Nhà phân phối</div><div style='font-size:0.8rem;opacity:0.9;'>Apple Việt Nam</div></div>", unsafe_allow_html=True)
-    with col2: st.markdown(f"<div class='warehouse' style='padding:24px;'><div style='font-size:2rem;'>🏢</div><div style='font-size:1rem;font-weight:700;'>Kho trung tâm</div><div style='font-size:0.8rem;opacity:0.9;'>Diện tích: {WAREHOUSE_AREA_M2:.0f} m²</div></div>", unsafe_allow_html=True)
+    with col2: st.markdown(f"<div class='warehouse' style='padding:24px;'><div style='font-size:2rem;'>🏢</div><div style='font-size:1rem;font-weight:700;'>Kho trung tâm</div><div style='font-size:0.8rem;opacity:0.9;'>Sức chứa: {TOTAL_WAREHOUSE_CARTONS:.0f} kiện</div></div>", unsafe_allow_html=True)
     with col3: st.markdown("<div class='retail' style='padding:24px;'><div style='font-size:2rem;'>🏪</div><div style='font-size:1rem;font-weight:700;'>Cửa hàng</div><div style='font-size:0.8rem;opacity:0.9;'>Sức chứa: 150-250/sp</div></div>", unsafe_allow_html=True)
     with col4: st.markdown("<div class='customer' style='padding:24px;'><div style='font-size:2rem;'>👥</div><div style='font-size:1rem;font-weight:700;'>Khách hàng</div><div style='font-size:0.8rem;opacity:0.9;'>Nhu cầu: 5-20 đơn vị/ngày</div></div>", unsafe_allow_html=True)
     st.stop()
@@ -161,9 +162,9 @@ total_purchase = sum(r["purchase"] for r in recs)
 total_orders_units = total_purchase / np.mean(PURCHASE_COST) if np.mean(PURCHASE_COST) > 0 else 0
 
 # Determine fill levels for visualization
-wh_area_occupied = np.mean([r["wh_area_occupied_m2"] for r in recs])
+wh_cartons_occupied = np.mean([r["wh_cartons_occupied"] for r in recs])
 retail_cap = np.mean(MAX_CAPACITY)    # ~160
-wh_fill = min(wh_area_occupied / WAREHOUSE_AREA_M2 * 100, 100)
+wh_fill = min(wh_cartons_occupied / TOTAL_WAREHOUSE_CARTONS * 100, 100)
 retail_fill = min(ri / retail_cap * 100, 100)
 
 col1, arrow1, col2, arrow2, col3, arrow3, col4 = st.columns([2,0.5,2,0.5,2,0.5,2])
@@ -190,10 +191,10 @@ with col2:
     <div class='warehouse' style='padding:16px;'>
         <div style='font-size:1.8rem;'>🏢</div>
         <div style='font-weight:700;'>Kho trung tâm</div>
-        <div style='font-size:1.6rem;font-weight:800;'>{wh_area_occupied:.1f} m²</div>
-        <div style='font-size:0.7rem;opacity:0.9;'>diện tích chiếm dụng (TB, {wi:.0f} đv)</div>
+        <div style='font-size:1.6rem;font-weight:800;'>{wh_cartons_occupied:.1f} kiện</div>
+        <div style='font-size:0.7rem;opacity:0.9;'>kiện hàng chiếm dụng (TB, {wi:.0f} đv)</div>
         <div class='inv-meter'><div class='inv-fill' style='width:{wh_fill:.0f}%;'></div></div>
-        <div style='font-size:0.65rem;opacity:0.7;'>Diện tích kho: {WAREHOUSE_AREA_M2:.0f} m²</div>
+        <div style='font-size:0.65rem;opacity:0.7;'>Sức chứa kho: {TOTAL_WAREHOUSE_CARTONS:.0f} kiện</div>
         <div style='font-size:0.7rem;margin-top:4px;background:rgba(255,255,255,0.15);border-radius:6px;padding:2px 6px;'>
             💰 Phí lưu: 500-3,000 VND/đv/ngày
         </div>
@@ -252,22 +253,22 @@ st.markdown(f"""
 """, unsafe_allow_html=True)
 
 # ==================== PER-PRODUCT WAREHOUSE FOOTPRINT ====================
-st.markdown("<div class='section'>🏗️ Diện tích kho theo từng sản phẩm</div>", unsafe_allow_html=True)
-st.markdown("<div style='font-size:0.85rem;color:#6c757d;margin-bottom:8px;'>Trung bình m² đã dùng / m² được phân bổ cho từng sản phẩm trong kho trung tâm (tổng: {:.0f} m²).</div>".format(WAREHOUSE_AREA_M2), unsafe_allow_html=True)
+st.markdown("<div class='section'>🏗️ Kiện hàng trong kho theo từng sản phẩm</div>", unsafe_allow_html=True)
+st.markdown("<div style='font-size:0.85rem;color:#6c757d;margin-bottom:8px;'>Trung bình số kiện đang chiếm / số kiện được phân bổ cho từng sản phẩm trong kho trung tâm (tổng: {:.0f} kiện).</div>".format(TOTAL_WAREHOUSE_CARTONS), unsafe_allow_html=True)
 
 avg_wh_units = np.mean([r["wh_inv_per_product"] for r in recs], axis=0)
-occupied_m2 = avg_wh_units * FOOTPRINT_M2
+occupied_cartons = avg_wh_units / UNITS_PER_CARTON
 
 cols = st.columns(NUM_PRODUCTS)
-for col, label, occ, alloc in zip(cols, PRODUCT_LABELS, occupied_m2, ALLOCATED_M2):
+for col, label, occ, alloc in zip(cols, PRODUCT_LABELS, occupied_cartons, ALLOCATED_CARTONS):
     pct = min(occ / alloc * 100, 100) if alloc > 0 else 0
     over_alloc = occ > alloc
     color = "#e74c3c" if over_alloc else "#1a73e8"
     col.markdown(f"""
     <div class='card' style='text-align:center; border-top:4px solid {color};'>
         <div style='font-size:0.8rem;font-weight:600;'>{label}</div>
-        <div style='font-size:1.2rem;font-weight:800;color:{color};'>{occ:.2f} m²</div>
-        <div style='font-size:0.7rem;color:#adb5bd;'>/ {alloc:.2f} m² phân bổ</div>
+        <div style='font-size:1.2rem;font-weight:800;color:{color};'>{occ:.1f} kiện</div>
+        <div style='font-size:0.7rem;color:#adb5bd;'>/ {alloc:.1f} kiện phân bổ</div>
         <div class='inv-meter' style='background:#e9ecef;'><div class='inv-fill' style='width:{pct:.0f}%;background:{color};opacity:0.6;'></div></div>
         <div style='font-size:0.7rem;color:{color};'>{pct:.0f}%</div>
     </div>

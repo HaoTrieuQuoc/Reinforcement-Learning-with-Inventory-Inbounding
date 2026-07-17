@@ -31,37 +31,36 @@ pytestmark = pytest.mark.skipif(
 
 
 # ---------------------------------------------------------------------------
-# compute_allocated_m2()
+# compute_allocated_cartons()
 # ---------------------------------------------------------------------------
 
 
-def test_compute_allocated_m2_returns_one_value_per_product():
-    allocated = rollout.compute_allocated_m2()
+def test_compute_allocated_cartons_returns_one_value_per_product():
+    allocated = rollout.compute_allocated_cartons()
     assert len(allocated) == config.NUM_PRODUCTS
 
 
-def test_compute_allocated_m2_sums_to_warehouse_area():
-    allocated = rollout.compute_allocated_m2()
-    assert np.sum(allocated) == pytest.approx(config.WAREHOUSE_AREA_M2, abs=1e-3)
+def test_compute_allocated_cartons_sums_to_total_warehouse_cartons():
+    allocated = rollout.compute_allocated_cartons()
+    assert np.sum(allocated) == pytest.approx(config.TOTAL_WAREHOUSE_CARTONS, abs=1e-3)
 
 
-def test_compute_allocated_m2_matches_independent_formula():
-    # Cross-check against the same footprint-weighted target-buffer formula
-    # used in ui/app.py, computed independently here (not imported from
-    # rollout.py or ui/app.py) so this test doesn't just restate the
-    # implementation.
+def test_compute_allocated_cartons_matches_independent_formula():
+    # Cross-check against the same carton-weighted target-buffer formula
+    # used in rollout.py, computed independently here so this test doesn't
+    # just restate the implementation.
     target_buffer = (
         config.MIN_INVENTORY
         + config.BUFFER_MULTIPLIER
         * config.AVG_DAILY_DEMAND
         * config.REPLENISHMENT_CYCLE_DAYS
     )
-    buffer_area_weight = target_buffer * config.FOOTPRINT_M2
+    buffer_cartons = target_buffer / config.UNITS_PER_CARTON
     expected = (
-        config.WAREHOUSE_AREA_M2 * buffer_area_weight / np.sum(buffer_area_weight)
+        config.TOTAL_WAREHOUSE_CARTONS * buffer_cartons / np.sum(buffer_cartons)
     )
 
-    actual = rollout.compute_allocated_m2()
+    actual = rollout.compute_allocated_cartons()
 
     np.testing.assert_allclose(actual, expected, atol=1e-6)
 
@@ -173,12 +172,12 @@ def test_run_rollout_overstock_total_matches_env_reported_total():
     )
 
 
-def test_run_rollout_per_product_area_sums_to_total_area_field():
+def test_run_rollout_per_product_cartons_sums_to_total_cartons_field():
     records = rollout.run_rollout(seed=rollout.DEFAULT_SEED)
 
     for r in records:
-        assert sum(r["wh_area_occupied_per_product_m2"]) == pytest.approx(
-            r["wh_area_occupied_m2"], abs=1e-3
+        assert sum(r["wh_cartons_occupied_per_product"]) == pytest.approx(
+            r["wh_cartons_occupied"], abs=1e-3
         )
 
 
@@ -187,11 +186,12 @@ def test_run_rollout_records_have_expected_keys():
     expected_keys = {
         "day",
         "warehouse_inventory",
-        "wh_area_occupied_m2",
-        "wh_area_occupied_per_product_m2",
+        "wh_cartons_occupied",
+        "wh_cartons_occupied_per_product",
         "overstock_units_per_product",
         "overstock_units_total",
         "overstock_units_total_env",
+        "fill_efficiency_score_per_product",
         "daily_cost",
         "cumulative_cost",
         "stockout",

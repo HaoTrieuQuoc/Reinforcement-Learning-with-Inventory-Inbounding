@@ -69,8 +69,8 @@ def test_websocket_sends_metadata_frame_before_day_records():
         assert "product_labels" in metadata
         assert len(metadata["product_labels"]) == config.NUM_PRODUCTS
 
-        assert "allocated_m2" in metadata or "ALLOCATED_M2" in metadata
-        allocated = metadata.get("allocated_m2", metadata.get("ALLOCATED_M2"))
+        assert "allocated_cartons" in metadata
+        allocated = metadata["allocated_cartons"]
         assert len(allocated) == config.NUM_PRODUCTS
 
         first_record = ws.receive_json()
