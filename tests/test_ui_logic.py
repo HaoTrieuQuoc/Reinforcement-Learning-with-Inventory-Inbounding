@@ -1,6 +1,4 @@
-"""Phase 4 tests: UI data/computation logic (ui/app.py), without importing
-Streamlit rendering code. Formulas are replicated here to mirror
-ui/app.py's ALLOCATED_CARTONS and run_sim() implementations exactly."""
+"""Kiểm tra dữ liệu nền mà Dashboard tuần sử dụng để hiển thị."""
 
 import os
 
@@ -9,91 +7,76 @@ import pytest
 import torch
 
 import config
-from env.multi_echelon_env import MultiEchelonEnv
 from agent.sac_alphalr import SACAlphaLR
+from env.advanced_demand_generator import HolidayDemandGenerator
+from env.weekly_retail_env import (
+    RETAIL_FOOTPRINT_M2,
+    RETAIL_STORE_AREA_M2,
+    WeeklyRetailEnv,
+)
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ACTOR_PATH = os.path.join(REPO_ROOT, "outputs", "actor.pth")
 
 
-def _allocated_cartons():
-    """Mirrors the ALLOCATED_CARTONS computation in ui/app.py."""
-    target_buffer = (
-        config.MIN_INVENTORY
-        + config.BUFFER_MULTIPLIER * config.AVG_DAILY_DEMAND * config.REPLENISHMENT_CYCLE_DAYS
+def _allocated_m2():
+    """Phân bổ diện tích tham chiếu theo nhu cầu tuần của từng sản phẩm."""
+    weekly_demand_m2 = (
+        np.asarray(config.BUSINESS_CONFIG["normal_daily_demand"], dtype=np.float32)
+        * 7
+        * RETAIL_FOOTPRINT_M2
     )
-    buffer_cartons_weight = target_buffer / config.UNITS_PER_CARTON
-    return config.TOTAL_WAREHOUSE_CARTONS * buffer_cartons_weight / np.sum(buffer_cartons_weight)
+    return RETAIL_STORE_AREA_M2 * weekly_demand_m2 / np.sum(weekly_demand_m2)
 
 
 def _load_agent(env):
-    sd = env.observation_space.shape[0]
-    ad = env.action_space.shape[0]
-    ma = env.action_space.high
-    agent = SACAlphaLR(sd, ad, ma, "cpu")
-    if os.path.exists(ACTOR_PATH):
-        agent.actor.load_state_dict(torch.load(ACTOR_PATH, map_location="cpu"))
-        agent.actor.eval()
+    state_dim = len(env.reset())
+    agent = SACAlphaLR(state_dim, config.NUM_PRODUCTS, config.MAX_ORDER, "cpu")
+    agent.actor.load_state_dict(torch.load(ACTOR_PATH, map_location="cpu"))
+    agent.actor.eval()
     return agent
 
 
-def _run_sim(days):
-    """Mirrors ui/app.py's run_sim() core loop."""
-    env = MultiEchelonEnv()
+def _run_sim(weeks):
+    env = WeeklyRetailEnv(HolidayDemandGenerator(seed=42))
     agent = _load_agent(env)
-    s = env.reset()
-    recs = []
+    state = env.reset()
+    records = []
     done = False
-    while not done and len(recs) < days:
-        a = agent.select_action(s, deterministic=True)
-        ns, r, done, info = env.step(a)
-        recs.append({
-            "day": len(recs) + 1,
-            "total_cost": int(info["total_cost"]),
-            "wh_inv_per_product": env.warehouse_inventory.copy(),
-            "wh_cartons_occupied": float(info.get("wh_cartons_occupied", 0)),
+    while not done and len(records) < weeks:
+        action = agent.select_action(state, deterministic=True)
+        state, _, done, info = env.step(action)
+        records.append({
+            "week": len(records) + 1,
+            "total_cost": float(info["total_cost"]),
+            "inventory_after": np.asarray(info["inventory_after"]),
+            "inventory_footprint": np.asarray(info["inventory_footprint"]),
+            "retail_m2_used": float(info["retail_m2_used"]),
         })
-        s = ns
-    return recs
+    return records
 
 
-# ---------------------------------------------------------------------------
-# 12. Per-product occupied cartons sums to info["wh_cartons_occupied"]
-# ---------------------------------------------------------------------------
-
-def test_per_product_occupied_cartons_matches_info_total():
-    recs = _run_sim(10)
-    assert len(recs) == 10
-
-    sample_day = recs[len(recs) // 2]
-    per_product_cartons = sample_day["wh_inv_per_product"] / config.UNITS_PER_CARTON
-    total_from_per_product = float(np.sum(per_product_cartons))
-
-    assert total_from_per_product == pytest.approx(
-        sample_day["wh_cartons_occupied"], abs=1e-3
+@pytest.mark.skipif(not os.path.exists(ACTOR_PATH), reason="Thiếu checkpoint SAC")
+def test_per_product_footprint_matches_total_used_area():
+    record = _run_sim(10)[5]
+    assert np.sum(record["inventory_footprint"]) == pytest.approx(
+        record["retail_m2_used"], abs=1e-3
     )
 
 
-# ---------------------------------------------------------------------------
-# 13. ALLOCATED_CARTONS sums to TOTAL_WAREHOUSE_CARTONS
-# ---------------------------------------------------------------------------
-
-def test_allocated_cartons_sums_to_total_warehouse_cartons():
-    allocated = _allocated_cartons()
+def test_allocated_area_sums_to_store_area():
+    allocated = _allocated_m2()
     assert len(allocated) == config.NUM_PRODUCTS
     assert np.all(allocated > 0)
-    assert np.sum(allocated) == pytest.approx(config.TOTAL_WAREHOUSE_CARTONS, abs=1e-4)
+    assert np.sum(allocated) == pytest.approx(RETAIL_STORE_AREA_M2, abs=1e-4)
 
 
-# ---------------------------------------------------------------------------
-# 14. Smoke test: run_sim core loop completes without error for various day counts
-# ---------------------------------------------------------------------------
-
-@pytest.mark.parametrize("days", [7, 30, 365])
-def test_run_sim_smoke(days):
-    recs = _run_sim(days)
-    assert len(recs) == days
-    for r in recs:
-        assert "wh_inv_per_product" in r
-        assert len(r["wh_inv_per_product"]) == config.NUM_PRODUCTS
-        assert r["wh_cartons_occupied"] >= 0
+@pytest.mark.skipif(not os.path.exists(ACTOR_PATH), reason="Thiếu checkpoint SAC")
+@pytest.mark.parametrize("weeks", [1, 10, 52])
+def test_run_sim_smoke(weeks):
+    records = _run_sim(weeks)
+    assert len(records) == weeks
+    for record in records:
+        assert len(record["inventory_after"]) == config.NUM_PRODUCTS
+        assert record["retail_m2_used"] >= 0
+        assert record["retail_m2_used"] <= RETAIL_STORE_AREA_M2 + 1e-3

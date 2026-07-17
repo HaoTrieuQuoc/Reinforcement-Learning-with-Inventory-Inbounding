@@ -1,1 +1,0 @@
-{"rewards": [-4017.9336063200017], "costs": [401793360632.0], "stockouts": [0.10958904109589043], "inv_levels": [0.0], "times": [8.778567790985107], "train_time": 8.794335842132568, "env": "Perishable Inventory", "env_key": "perish", "state_dim": 43, "action_dim": 5}

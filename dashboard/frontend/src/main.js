@@ -1,477 +1,613 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { CSS2DRenderer, CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
-import { PRODUCT_COLORS, OVERSTOCK_COLOR } from './productColors.js'
+import { PRODUCT_COLORS, toHexColor } from './productColors.js'
 import { RecordBuffer } from './buffer.js'
 import { connectSimulation } from './socket.js'
 import { Playback } from './playback.js'
-import { computeRackLayout, ROOM_WIDTH, ROOM_DEPTH } from './roomLayout.js'
 import { drawChart } from './chart.js'
+import { AnalysisDashboard } from './analysis.js'
 
-// Every rack is a fixed 6-tier automated pallet rack (steel frame + shelf
-// beams) with the SAME footprint (equal kệ, per the carton-based capacity
-// model — see config.RACK_CAPACITY_CARTONS). A rack can hold more than one
-// product: its width is split into equal vertical "lanes", one per product
-// in that rack's group, each lane getting its own pallet columns. Pallets
-// slide in/out from a shared loading dock as inventory changes day to day.
-const TIERS = 6
-const RACK_TOTAL_COLUMNS = 6
-const RACK_MAX_HEIGHT = 4
-const TIER_HEIGHT = RACK_MAX_HEIGHT / TIERS
-const WALL_HEIGHT = 3
+const BACKEND_PORT = import.meta.env.VITE_BACKEND_PORT || '8010'
+const WS_PROTOCOL = window.location.protocol === 'https:' ? 'wss' : 'ws'
+const WS_HOST = import.meta.env.VITE_BACKEND_HOST || window.location.hostname || 'localhost'
+const WS_BASE_URL =
+  import.meta.env.VITE_WS_BASE_URL || `${WS_PROTOCOL}://${WS_HOST}:${BACKEND_PORT}/ws/simulation`
+const HTTP_PROTOCOL = window.location.protocol === 'https:' ? 'https' : 'http'
+const API_BASE_URL =
+  import.meta.env.VITE_API_BASE_URL || `${HTTP_PROTOCOL}://${WS_HOST}:${BACKEND_PORT}`
+const DEFAULT_ALGO = 'sac'
+const RECONNECT_DELAY_MS = 1000
 
-// Pallets beyond 100% of a product's allocated_cartons share stack in a
-// visible overflow column above the rack's top tier (capped at
-// OVERFLOW_CAP units, reached at OVERFLOW_RATIO_CAP i.e. +50% over budget)
-// — the overstock equivalent of "breaking out of the shelf", now as literal
-// precariously stacked pallets.
-const OVERFLOW_CAP = 6
-const OVERFLOW_RATIO_CAP = 0.5
-
-const PALLET_ENTER_RATE_PER_SEC = 3.5
-const PALLET_LEAVE_DURATION_SEC = 0.5
-
-const BACKEND_PORT = import.meta.env.VITE_BACKEND_PORT || '8000'
-const WS_URL = `ws://localhost:${BACKEND_PORT}/ws/simulation`
+const RACK_WIDTH = 10.8
+const RACK_HEIGHT = 5.1
+const RACK_DEPTH = 2.1
+const BAY_COUNT = 5
+const SHELF_COUNT = 3
+const BOXES_PER_SHELF = 4
+const MAX_VISUAL_BOXES = SHELF_COUNT * BOXES_PER_SHELF
 
 const container = document.querySelector('#app')
+const statusBarEl = document.querySelector('#statusBar')
 const legendEl = document.querySelector('#legend')
-legendEl.textContent = 'Connecting to simulation...'
+const algoSelectEl = document.querySelector('#algoSelect')
+const applyConfigEl = document.querySelector('#applyConfig')
+const configHintEl = document.querySelector('#configHint')
+const holidayScaleEl = document.querySelector('#holidayScale')
+const holidayScaleValueEl = document.querySelector('#holidayScaleValue')
+const demandInputs = Array.from({ length: 5 }, (_, index) => document.querySelector(`#demand${index}`))
+const playPauseEl = document.querySelector('#playPause')
+const speedEl = document.querySelector('#speed')
+const scrubEl = document.querySelector('#scrub')
+const holidayMarksEl = document.querySelector('#holidayMarks')
+const weekInputEl = document.querySelector('#weekInput')
+const weekGoEl = document.querySelector('#weekGo')
+const autoOrbitEl = document.querySelector('#autoOrbit')
+const weekLabelEl = document.querySelector('#weekLabel')
+const holidayNoteEl = document.querySelector('#holidayNote')
+const tooltipEl = document.querySelector('#tooltip')
+const weeklyCostEl = document.querySelector('#weeklyCost')
+const cumulativeCostEl = document.querySelector('#cumulativeCost')
+const stockoutEl = document.querySelector('#stockout')
+const storeUsageEl = document.querySelector('#storeUsage')
+const procurementEl = document.querySelector('#procurement')
+const storageEl = document.querySelector('#storage')
+const shortageEl = document.querySelector('#shortage')
+const revenueEl = document.querySelector('#revenue')
+const profitEl = document.querySelector('#profit')
+const productPanelEl = document.querySelector('#productPanel')
+const chartCanvas = document.querySelector('#chart')
+const chartCtx = chartCanvas.getContext('2d')
+const analysisToggleEl = document.querySelector('#analysisToggle')
+const analysisBackdropEl = document.querySelector('#analysisBackdrop')
+const analysisCloseEl = document.querySelector('#analysisClose')
+const analysisLoadingEl = document.querySelector('#analysisLoading')
+const analysisResultEl = document.querySelector('#analysisResult')
+const analysisTabs = [...document.querySelectorAll('.analysis-tab')]
+const analysis = new AnalysisDashboard({
+  canvas: document.querySelector('#analysisCanvas'),
+  summary: document.querySelector('#analysisSummary'),
+  table: document.querySelector('#analysisTable'),
+  scenario: document.querySelector('#analysisScenario'),
+  title: document.querySelector('#analysisTitle'),
+  caption: document.querySelector('#analysisCaption'),
+})
 
 const scene = new THREE.Scene()
-scene.background = new THREE.Color(0x101418)
-scene.fog = new THREE.Fog(0x101418, 14, 32)
+scene.background = new THREE.Color(0x07111f)
+scene.fog = new THREE.Fog(0x07111f, 15, 31)
 
-const camera = new THREE.PerspectiveCamera(
-  50,
-  window.innerWidth / window.innerHeight,
-  0.1,
-  100,
-)
-camera.position.set(8, 8, 14)
+const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 100)
+camera.position.set(7.8, 6.4, 13.5)
 
-const renderer = new THREE.WebGLRenderer({ antialias: true })
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
 renderer.setSize(window.innerWidth, window.innerHeight)
-renderer.setPixelRatio(window.devicePixelRatio)
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+renderer.shadowMap.enabled = true
+renderer.shadowMap.type = THREE.PCFShadowMap
+renderer.outputColorSpace = THREE.SRGBColorSpace
+renderer.toneMapping = THREE.ACESFilmicToneMapping
+renderer.toneMappingExposure = 1.05
 container.appendChild(renderer.domElement)
 
-// CSS2DRenderer draws HTML labels (product names, pallet counts) that stay
-// pinned to 3D positions but render as crisp text instead of a texture.
 const labelRenderer = new CSS2DRenderer()
 labelRenderer.setSize(window.innerWidth, window.innerHeight)
 labelRenderer.domElement.style.position = 'absolute'
-labelRenderer.domElement.style.top = '0'
-labelRenderer.domElement.style.left = '0'
+labelRenderer.domElement.style.inset = '0'
 labelRenderer.domElement.style.pointerEvents = 'none'
 container.appendChild(labelRenderer.domElement)
 
 const controls = new OrbitControls(camera, renderer.domElement)
-controls.target.set(0, RACK_MAX_HEIGHT / 4, 0)
+controls.target.set(0, 2.45, 0)
 controls.enableDamping = true
-controls.autoRotateSpeed = 1.2
+controls.dampingFactor = 0.055
+controls.minDistance = 9
+controls.maxDistance = 21
+controls.maxPolarAngle = Math.PI * 0.48
+controls.autoRotateSpeed = 0.65
 
-scene.add(new THREE.AmbientLight(0xffffff, 0.6))
-const directional = new THREE.DirectionalLight(0xffffff, 0.8)
-directional.position.set(5, 10, 5)
-scene.add(directional)
+scene.add(new THREE.HemisphereLight(0xb9dcff, 0x172033, 1.35))
+const keyLight = new THREE.DirectionalLight(0xffffff, 2.4)
+keyLight.position.set(5, 11, 8)
+keyLight.castShadow = true
+keyLight.shadow.mapSize.set(2048, 2048)
+scene.add(keyLight)
+const rimLight = new THREE.SpotLight(0x38bdf8, 32, 28, Math.PI / 5, 0.65)
+rimLight.position.set(-7, 8, 6)
+rimLight.target.position.set(0, 2, 0)
+scene.add(rimLight, rimLight.target)
 
 const floor = new THREE.Mesh(
-  new THREE.PlaneGeometry(24, 24),
-  new THREE.MeshStandardMaterial({ color: 0x22282f }),
+  new THREE.PlaneGeometry(30, 24),
+  new THREE.MeshStandardMaterial({ color: 0x0b1625, roughness: 0.82, metalness: 0.12 }),
 )
 floor.rotation.x = -Math.PI / 2
+floor.receiveShadow = true
 scene.add(floor)
 
-const floorGrid = new THREE.GridHelper(ROOM_WIDTH, 12, 0x3a4653, 0x2a323b)
-floorGrid.position.y = 0.005
+const floorGrid = new THREE.GridHelper(24, 24, 0x1f4561, 0x12263a)
+floorGrid.position.y = 0.006
 scene.add(floorGrid)
 
-// Two half-height walls (back + one side) give the room a sense of physical
-// enclosure without blocking the camera's view of the racks from the front.
-const wallMaterial = new THREE.MeshStandardMaterial({
-  color: 0x1b2128,
-  transparent: true,
-  opacity: 0.85,
-  side: THREE.DoubleSide,
-})
-const backWall = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_WIDTH, WALL_HEIGHT), wallMaterial)
-backWall.position.set(0, WALL_HEIGHT / 2, -ROOM_DEPTH / 2)
+const backWall = new THREE.Mesh(
+  new THREE.PlaneGeometry(25, 11),
+  new THREE.MeshStandardMaterial({ color: 0x0a1422, roughness: 0.92 }),
+)
+backWall.position.set(0, 5.5, -4.2)
+backWall.receiveShadow = true
 scene.add(backWall)
 
-const sideWall = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_DEPTH, WALL_HEIGHT), wallMaterial)
-sideWall.position.set(-ROOM_WIDTH / 2, WALL_HEIGHT / 2, 0)
-sideWall.rotation.y = Math.PI / 2
-scene.add(sideWall)
+const rackGroup = new THREE.Group()
+scene.add(rackGroup)
+const rackMaterial = new THREE.MeshStandardMaterial({ color: 0x71849a, metalness: 0.68, roughness: 0.3 })
+const shelfMaterial = new THREE.MeshStandardMaterial({ color: 0x304963, metalness: 0.52, roughness: 0.4 })
 
-const roomOutline = new THREE.LineLoop(
-  new THREE.BufferGeometry().setFromPoints([
-    new THREE.Vector3(-ROOM_WIDTH / 2, 0.01, -ROOM_DEPTH / 2),
-    new THREE.Vector3(ROOM_WIDTH / 2, 0.01, -ROOM_DEPTH / 2),
-    new THREE.Vector3(ROOM_WIDTH / 2, 0.01, ROOM_DEPTH / 2),
-    new THREE.Vector3(-ROOM_WIDTH / 2, 0.01, ROOM_DEPTH / 2),
-  ]),
-  new THREE.LineBasicMaterial({ color: 0x4a5a68 }),
-)
-scene.add(roomOutline)
-
-const tileDividerGroup = new THREE.Group()
-scene.add(tileDividerGroup)
-
-// Shared loading dock in front of the room — every entering pallet starts
-// here and slides to its shelf slot, giving "inventory arriving" a single,
-// legible origin point instead of popping in mid-air.
-const DOCK_Z = ROOM_DEPTH / 2 + 2.5
-const dockPlatform = new THREE.Mesh(
-  new THREE.BoxGeometry(ROOM_WIDTH * 0.9, 0.15, 1.2),
-  new THREE.MeshStandardMaterial({ color: 0x333c44 }),
-)
-dockPlatform.position.set(0, 0.075, DOCK_Z)
-scene.add(dockPlatform)
-
-const dockLabelDiv = document.createElement('div')
-dockLabelDiv.className = 'label3d'
-dockLabelDiv.textContent = 'Loading Dock'
-const dockLabel = new CSS2DObject(dockLabelDiv)
-dockLabel.position.set(0, 0.5, DOCK_Z + 0.8)
-scene.add(dockLabel)
-
-function disposeGroup(group) {
-  group.traverse((child) => {
-    if (child.geometry) child.geometry.dispose()
-    if (child.material) child.material.dispose()
-  })
+function addRackBeam(width, height, depth, x, y, z, material = rackMaterial) {
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), material)
+  beam.position.set(x, y, z)
+  beam.castShadow = true
+  beam.receiveShadow = true
+  rackGroup.add(beam)
 }
 
-// One steel frame per rack group (built from rack_groups metadata), sized
-// to an equal rack footprint. Every rack carries all NUM_PRODUCTS products
-// side by side (a real rack holds a mix of goods, not one SKU), so each
-// product's total inventory is split evenly across its lanes — one lane
-// per rack. `productRacks` is a flat list of ALL those lanes (rackCount x
-// productCount), each tagged with its own `productIndex` so per-lane
-// pallet counts and per-product totals (tooltip, side panel) can both be
-// read back out. Built once metadata (rack_groups) arrives.
-let racks = []
-let productRacks = []
+function buildRackFrame() {
+  const bayWidth = RACK_WIDTH / BAY_COUNT
+  for (let bay = 0; bay <= BAY_COUNT; bay += 1) {
+    const x = -RACK_WIDTH / 2 + bay * bayWidth
+    addRackBeam(0.1, RACK_HEIGHT, 0.12, x, RACK_HEIGHT / 2, -RACK_DEPTH / 2)
+    addRackBeam(0.1, RACK_HEIGHT, 0.12, x, RACK_HEIGHT / 2, RACK_DEPTH / 2)
+  }
+  for (let shelf = 0; shelf <= SHELF_COUNT; shelf += 1) {
+    const y = 0.15 + shelf * 1.55
+    addRackBeam(RACK_WIDTH + 0.2, 0.12, RACK_DEPTH + 0.18, 0, y, 0, shelfMaterial)
+  }
+  addRackBeam(RACK_WIDTH + 0.35, 0.16, 0.16, 0, RACK_HEIGHT, -RACK_DEPTH / 2)
+  addRackBeam(RACK_WIDTH + 0.35, 0.16, 0.16, 0, RACK_HEIGHT, RACK_DEPTH / 2)
+}
 
-function buildRackFrame(x, width, depth) {
+buildRackFrame()
+
+const buffer = new RecordBuffer()
+const playback = new Playback(buffer)
+let productLabels = []
+let allocatedM2 = []
+let retailFootprintM2 = []
+let retailStoreAreaM2 = 25
+let totalWeeks = 52
+let holidays = []
+let activeSocket = null
+let reconnectTimer = null
+let rackBays = []
+let hoverMeshes = []
+let lastRecordForTooltip = null
+let lastRenderedIndex = -1
+let analysisCacheKey = null
+let analysisWasPlaying = false
+
+function createProductBox(productIndex, home) {
+  const color = PRODUCT_COLORS[productIndex]
+  const dimensions = [
+    [0.7, 0.34, 0.62],
+    [0.72, 0.42, 0.72],
+    [0.8, 0.48, 0.76],
+    [0.58, 0.42, 0.55],
+    [0.58, 0.34, 0.48],
+  ][productIndex]
+  const material = new THREE.MeshStandardMaterial({
+    color,
+    metalness: 0.12,
+    roughness: 0.38,
+    emissive: new THREE.Color(color).multiplyScalar(0.06),
+  })
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(...dimensions), material)
+  mesh.castShadow = true
+  mesh.receiveShadow = true
+  mesh.userData.productIndex = productIndex
+  const edges = new THREE.LineSegments(
+    new THREE.EdgesGeometry(mesh.geometry),
+    new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.18 }),
+  )
   const group = new THREE.Group()
-  const frameMaterial = new THREE.MeshStandardMaterial({ color: 0x55606c })
-  const postSize = 0.06
-  const halfW = (width * 0.85) / 2
-  const halfD = (depth * 0.85) / 2
+  group.add(mesh, edges)
+  group.position.copy(home)
+  group.scale.setScalar(0.001)
+  rackGroup.add(group)
+  hoverMeshes.push(mesh)
+  return {
+    group,
+    mesh,
+    home: home.clone(),
+    target: home.clone(),
+    targetVisible: 0,
+    currentScale: 0.001,
+  }
+}
 
-  ;[[-halfW, -halfD], [halfW, -halfD], [halfW, halfD], [-halfW, halfD]].forEach(([dx, dz]) => {
-    const post = new THREE.Mesh(
-      new THREE.BoxGeometry(postSize, RACK_MAX_HEIGHT, postSize),
-      frameMaterial,
+function buildProductBays(labels) {
+  const bayWidth = RACK_WIDTH / BAY_COUNT
+  rackBays = labels.map((label, productIndex) => {
+    const centerX = -RACK_WIDTH / 2 + bayWidth * (productIndex + 0.5)
+    const boxes = []
+    for (let index = 0; index < MAX_VISUAL_BOXES; index += 1) {
+      const shelf = Math.floor(index / BOXES_PER_SHELF)
+      const slot = index % BOXES_PER_SHELF
+      const xOffset = slot % 2 === 0 ? -0.46 : 0.46
+      const zOffset = slot < 2 ? -0.42 : 0.42
+      const home = new THREE.Vector3(centerX + xOffset, 0.52 + shelf * 1.55, zOffset)
+      boxes.push(createProductBox(productIndex, home))
+    }
+
+    const titleDiv = document.createElement('div')
+    titleDiv.className = 'label3d'
+    titleDiv.textContent = label
+    const titleLabel = new CSS2DObject(titleDiv)
+    titleLabel.position.set(centerX, RACK_HEIGHT + 0.35, 0)
+    rackGroup.add(titleLabel)
+
+    const detailDiv = document.createElement('div')
+    detailDiv.className = 'dimLabel3d'
+    detailDiv.textContent = 'Đang chờ dữ liệu'
+    const detailLabel = new CSS2DObject(detailDiv)
+    detailLabel.position.set(centerX, -0.18, RACK_DEPTH / 2 + 0.05)
+    rackGroup.add(detailLabel)
+    return { productIndex, boxes, detailLabel, visualCount: 0 }
+  })
+}
+
+function setRackInventory(record) {
+  rackBays.forEach((bay, productIndex) => {
+    const occupied = record.inventory_footprint[productIndex]
+    const allocated = Math.max(allocatedM2[productIndex], 0.01)
+    const ratio = occupied / allocated
+    const desiredCount = Math.min(
+      MAX_VISUAL_BOXES,
+      Math.max(0, Math.round(ratio * (MAX_VISUAL_BOXES * 0.72))),
     )
-    post.position.set(x + dx, RACK_MAX_HEIGHT / 2, dz)
-    group.add(post)
-  })
 
-  for (let tier = 0; tier <= TIERS; tier += 1) {
-    const beam = new THREE.Mesh(
-      new THREE.BoxGeometry(width * 0.85, 0.03, depth * 0.85),
-      frameMaterial,
-    )
-    beam.position.set(x, tier * TIER_HEIGHT, 0)
-    group.add(beam)
-  }
-
-  scene.add(group)
-  return group
-}
-
-// laneIndex/laneCount splits the rack's width into equal vertical lanes,
-// one per product sharing the rack; columnsPerLane splits RACK_TOTAL_COLUMNS
-// evenly so every rack (regardless of how many products it holds) uses the
-// same total column budget across its lanes.
-function computeSlotPositions(x, width, depth, laneIndex, laneCount) {
-  const usableWidth = width * 0.85
-  const usableDepth = depth * 0.85
-  const laneWidth = usableWidth / laneCount
-  const laneX = x - usableWidth / 2 + laneWidth * (laneIndex + 0.5)
-  const columnsPerLane = Math.max(1, Math.round(RACK_TOTAL_COLUMNS / laneCount))
-  const palletWidth = (laneWidth / columnsPerLane) * 0.75
-  const palletDepth = usableDepth * 0.7
-  const palletHeight = TIER_HEIGHT * 0.55
-
-  const positions = []
-  for (let tier = 0; tier < TIERS; tier += 1) {
-    const y = tier * TIER_HEIGHT + palletHeight / 2 + 0.05
-    for (let col = 0; col < columnsPerLane; col += 1) {
-      const slotX = laneX - laneWidth / 2 + (laneWidth * (col + 0.5)) / columnsPerLane
-      positions.push({ x: slotX, y, z: 0, w: palletWidth, d: palletDepth, h: palletHeight })
-    }
-  }
-  return positions
-}
-
-function computeOverflowPositions(laneX, laneWidth) {
-  const baseY = RACK_MAX_HEIGHT + 0.25
-  const positions = []
-  for (let i = 0; i < OVERFLOW_CAP; i += 1) {
-    positions.push({ x: laneX, y: baseY + i * 0.3, z: 0, w: laneWidth * 0.5, d: 0.5, h: 0.22 })
-  }
-  return positions
-}
-
-// Cartons stacked per pallet in a 2x2 grid, not one undivided block — a real
-// pallet carries several separate boxes, and rendering it as a single slab
-// hid that from the user (they only ever saw "goods", not carton counts).
-// Sharing one material across the 4 cartons keeps enter/leave opacity tweens
-// (see updatePallets) working exactly as before, just applied to 4 meshes.
-const CARTON_GRID = 2
-
-function createPalletMesh(color, slot) {
-  const group = new THREE.Group()
-
-  const skidMaterial = new THREE.MeshStandardMaterial({
-    color: 0x6b4a2b,
-    transparent: true,
-    opacity: 1,
-  })
-  const skid = new THREE.Mesh(new THREE.BoxGeometry(slot.w, slot.h * 0.25, slot.d), skidMaterial)
-  skid.position.y = -slot.h * 0.375
-  group.add(skid)
-
-  const boxMaterial = new THREE.MeshStandardMaterial({ color, transparent: true, opacity: 1 })
-  const cellW = (slot.w * 0.85) / CARTON_GRID
-  const cellD = (slot.d * 0.85) / CARTON_GRID
-  const cartonH = slot.h * 0.75
-  const boxMeshes = []
-
-  for (let i = 0; i < CARTON_GRID; i += 1) {
-    for (let j = 0; j < CARTON_GRID; j += 1) {
-      const carton = new THREE.Mesh(
-        new THREE.BoxGeometry(cellW * 0.82, cartonH, cellD * 0.82),
-        boxMaterial,
-      )
-      carton.position.set(
-        (i - (CARTON_GRID - 1) / 2) * cellW,
-        slot.h * 0.125,
-        (j - (CARTON_GRID - 1) / 2) * cellD,
-      )
-      group.add(carton)
-      boxMeshes.push(carton)
-    }
-  }
-
-  return { group, skidMaterial, boxMaterial, boxMeshes }
-}
-
-function buildRoom(rackGroups, productLabelsList) {
-  const rackTiles = computeRackLayout(rackGroups)
-
-  tileDividerGroup.clear()
-  rackTiles.slice(0, -1).forEach((tile) => {
-    const dividerX = tile.x + tile.width / 2 + 0.15
-    const divider = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(dividerX, 0.01, -ROOM_DEPTH / 2),
-        new THREE.Vector3(dividerX, 0.01, ROOM_DEPTH / 2),
-      ]),
-      new THREE.LineBasicMaterial({ color: 0x3a4653 }),
-    )
-    tileDividerGroup.add(divider)
-  })
-
-  racks.forEach((rack) => {
-    scene.remove(rack.frameGroup)
-    disposeGroup(rack.frameGroup)
-  })
-  productRacks.forEach((lane) => {
-    scene.remove(lane.nameLabel)
-    scene.remove(lane.dimLabel)
-    ;[...lane.pallets, ...lane.overflowPallets].forEach((pallet) => {
-      scene.remove(pallet.group)
-      disposeGroup(pallet.group)
-    })
-  })
-
-  productRacks = []
-
-  // No rack-group label here — a generic "Rack A" tag never actually said
-  // which product was inside, since every rack holds all products. The
-  // per-lane colored name label below (one per product) is what carries
-  // that information, so a redundant rack-level tag was dropped.
-  racks = rackTiles.map(({ x, width, depth, productIndices }) => {
-    const frameGroup = buildRackFrame(x, width, depth)
-
-    const laneCount = productIndices.length
-    const usableWidth = width * 0.85
-    // Every rack lists the same productIndices (all products), so a
-    // product's total stock is shared across exactly `rackTiles.length`
-    // lanes — one per rack. Each lane displays and fills to 1/racksSharing
-    // of that product's real total (see syncRackPallets below), so the
-    // sum across lanes always reconstructs the true inventory count.
-    const racksSharing = rackTiles.length
-
-    productIndices.forEach((productIndex, laneIndex) => {
-      const laneWidth = usableWidth / laneCount
-      const laneX = x - usableWidth / 2 + laneWidth * (laneIndex + 0.5)
-      const columnsPerLane = Math.max(1, Math.round(RACK_TOTAL_COLUMNS / laneCount))
-      const baseSlots = TIERS * columnsPerLane
-      const colorHex = PRODUCT_COLORS[productIndex].toString(16).padStart(6, '0')
-
-      // A colored swatch on the name label ties it back to the legend and
-      // to that product's pallet color, since a shared rack otherwise gives
-      // no visual cue for "this lane is iPhone, that one is iPad".
-      const nameDiv = document.createElement('div')
-      nameDiv.className = 'label3d'
-      nameDiv.innerHTML = `<span style="display:inline-block;width:9px;height:9px;margin-right:5px;border-radius:2px;background:#${colorHex};vertical-align:middle"></span>${productLabelsList[productIndex]}`
-      const nameLabel = new CSS2DObject(nameDiv)
-      nameLabel.position.set(laneX, RACK_MAX_HEIGHT + 0.3, 0)
-      scene.add(nameLabel)
-
-      const dimDiv = document.createElement('div')
-      dimDiv.className = 'dimLabel3d'
-      dimDiv.textContent = `0 units · 0/${baseSlots} pallets`
-      const dimLabel = new CSS2DObject(dimDiv)
-      dimLabel.position.set(laneX, 0.05, depth / 2 + 0.35)
-      scene.add(dimLabel)
-
-      // Vertical divider between lanes sharing one rack (not drawn before
-      // the first lane, or between separate racks — that's tileDividerGroup
-      // above): without this, two products' pallet columns visually blend
-      // into one undivided block.
-      if (laneIndex > 0) {
-        const dividerX = laneX - laneWidth / 2
-        const laneDivider = new THREE.Line(
-          new THREE.BufferGeometry().setFromPoints([
-            new THREE.Vector3(dividerX, 0.01, -depth / 2),
-            new THREE.Vector3(dividerX, 0.01, depth / 2),
-          ]),
-          new THREE.LineBasicMaterial({ color: 0x2a323b }),
-        )
-        tileDividerGroup.add(laneDivider)
+    bay.boxes.forEach((box, index) => {
+      const shouldBeVisible = index < desiredCount
+      if (shouldBeVisible && box.targetVisible === 0) {
+        box.group.position.set(box.home.x, box.home.y + 0.25, 4.1 + productIndex * 0.08)
+        box.currentScale = 0.16
+        box.group.scale.setScalar(box.currentScale)
       }
-
-      productRacks.push({
-        productIndex,
-        racksSharing,
-        x: laneX,
-        baseSlots,
-        nameLabel,
-        dimLabel,
-        slotPositions: computeSlotPositions(x, width, depth, laneIndex, laneCount),
-        overflowPositions: computeOverflowPositions(laneX, laneWidth),
-        pallets: [],
-        overflowPallets: [],
-      })
+      box.targetVisible = shouldBeVisible ? 1 : 0
+      box.target.copy(box.home)
+      if (!shouldBeVisible) box.target.z = 4.2
     })
 
-    return { x, width, depth, frameGroup }
+    bay.visualCount = desiredCount
+    const units = Math.round(record.inventory_after[productIndex])
+    const order = Math.round(record.order_qty[productIndex])
+    bay.detailLabel.element.textContent = `Nhập +${order}  ·  Tồn ${units}  ·  ${occupied.toFixed(1)} m²`
   })
 }
 
-// Grows or shrinks `list` toward `desiredCount` pallets: new pallets spawn
-// at the loading dock and slide (tween) to their slot; removed pallets fade
-// out in place rather than disappearing instantly.
-function adjustPalletCount(rack, list, positions, desiredCount, color) {
-  const settledCount = list.filter((pallet) => pallet.state !== 'leaving').length
+function updateBoxAnimations(deltaMs) {
+  const deltaSeconds = Math.min(deltaMs / 1000, 0.05)
+  const moveFactor = 1 - Math.exp(-deltaSeconds * 5.8)
+  const scaleFactor = 1 - Math.exp(-deltaSeconds * 7.5)
 
-  if (desiredCount > settledCount) {
-    for (let i = settledCount; i < desiredCount; i += 1) {
-      const slot = positions[i]
-      if (!slot) break
-      const { group, skidMaterial, boxMaterial, boxMeshes } = createPalletMesh(color, slot)
-      group.position.set(rack.x, 0.15, DOCK_Z)
-      scene.add(group)
-      list.push({
-        group,
-        skidMaterial,
-        boxMaterial,
-        boxMeshes,
-        state: 'entering',
-        life: 1,
-        targetPosition: new THREE.Vector3(slot.x, slot.y, slot.z),
-      })
-    }
-  } else if (desiredCount < settledCount) {
-    let toRemove = settledCount - desiredCount
-    for (let i = list.length - 1; i >= 0 && toRemove > 0; i -= 1) {
-      if (list[i].state === 'leaving') continue
-      list[i].state = 'leaving'
-      list[i].life = 1
-      toRemove -= 1
-    }
-  }
-}
-
-// Every lane shows this product's SHARE of its total (record values divided
-// by racksSharing, the number of racks that carry this product) — not the
-// full total. Summed across a product's lanes, the displayed units always
-// add back up to record.warehouse_inventory[index], same as the real stock
-// just physically split across racks.
-function syncRackPallets(lane, record) {
-  const index = lane.productIndex
-  const share = lane.racksSharing
-  const cartonsOccupied = record.wh_cartons_occupied_per_product[index] / share
-  const ratio = cartonsOccupied / (allocatedCartons[index] / share)
-  const withinRatio = Math.min(ratio, 1)
-  const desiredWithin = Math.round(withinRatio * lane.baseSlots)
-  const overflowRatio = Math.min(Math.max(ratio - 1, 0), OVERFLOW_RATIO_CAP)
-  const desiredOverflow = Math.round((overflowRatio / OVERFLOW_RATIO_CAP) * OVERFLOW_CAP)
-
-  adjustPalletCount(lane, lane.pallets, lane.slotPositions, desiredWithin, PRODUCT_COLORS[index])
-  adjustPalletCount(lane, lane.overflowPallets, lane.overflowPositions, desiredOverflow, OVERSTOCK_COLOR)
-
-  const units = Math.round(record.warehouse_inventory[index] / share)
-  const palletsText =
-    desiredOverflow > 0
-      ? `${desiredWithin}/${lane.baseSlots} pallets · +${desiredOverflow} overflow`
-      : `${desiredWithin}/${lane.baseSlots} pallets`
-  lane.dimLabel.element.textContent = `${units} units · ${palletsText}`
-}
-
-function updatePallets(deltaMs) {
-  const dt = deltaMs / 1000
-  const lerpAmount = Math.min(dt * PALLET_ENTER_RATE_PER_SEC, 1)
-
-  productRacks.forEach((lane) => {
-    ;[...lane.pallets, ...lane.overflowPallets].forEach((pallet) => {
-      if (pallet.state === 'entering') {
-        pallet.group.position.lerp(pallet.targetPosition, lerpAmount)
-        if (pallet.group.position.distanceTo(pallet.targetPosition) < 0.03) {
-          pallet.group.position.copy(pallet.targetPosition)
-          pallet.state = 'idle'
-        }
-      } else if (pallet.state === 'leaving') {
-        pallet.life -= dt / PALLET_LEAVE_DURATION_SEC
-        const opacity = Math.max(pallet.life, 0)
-        pallet.boxMaterial.opacity = opacity
-        pallet.skidMaterial.opacity = opacity
-        pallet.group.position.y -= dt * 0.4
+  rackBays.forEach((bay) => {
+    bay.boxes.forEach((box) => {
+      box.group.position.lerp(box.target, moveFactor)
+      box.currentScale = THREE.MathUtils.lerp(box.currentScale, box.targetVisible, scaleFactor)
+      box.group.scale.setScalar(Math.max(box.currentScale, 0.001))
+      box.group.rotation.y = THREE.MathUtils.lerp(box.group.rotation.y, 0, moveFactor)
+      box.group.visible = box.targetVisible > 0 || box.currentScale > 0.025
+      if (!box.targetVisible && box.currentScale < 0.03) {
+        box.group.position.copy(box.home)
       }
     })
-
-    lane.pallets = lane.pallets.filter((pallet) => {
-      if (pallet.state === 'leaving' && pallet.life <= 0) {
-        scene.remove(pallet.group)
-        disposeGroup(pallet.group)
-        return false
-      }
-      return true
-    })
-    lane.overflowPallets = lane.overflowPallets.filter((pallet) => {
-      if (pallet.state === 'leaving' && pallet.life <= 0) {
-        scene.remove(pallet.group)
-        disposeGroup(pallet.group)
-        return false
-      }
-      return true
-    })
   })
 }
 
-function renderLegend(productLabels) {
-  legendEl.innerHTML = productLabels
+function renderLegend(labels) {
+  legendEl.innerHTML = labels
     .map((label, index) => {
-      const hex = PRODUCT_COLORS[index].toString(16).padStart(6, '0')
-      return `<div><span class="swatch" style="background:#${hex}"></span>${label}</div>`
+      const color = `#${toHexColor(PRODUCT_COLORS[index])}`
+      return `<div class="legend-row"><span class="legend-name"><span class="swatch" style="background:${color};color:${color}"></span>${label}</span><span>Khoang ${index + 1}</span></div>`
     })
     .join('')
+}
+
+function readScenario() {
+  const demand = demandInputs.map((input) => Number(input.value))
+  if (demand.some((value) => !Number.isFinite(value) || value < 1 || value > 200)) {
+    throw new Error('Nhu cầu mỗi sản phẩm phải nằm trong khoảng 1–200.')
+  }
+  return {
+    demand,
+    holidayScale: Number(holidayScaleEl.value),
+  }
+}
+
+function buildWsUrl(algo, scenario) {
+  const url = new URL(WS_BASE_URL)
+  url.searchParams.set('algo', algo)
+  url.searchParams.set('demand', scenario.demand.join(','))
+  url.searchParams.set('holiday_scale', String(scenario.holidayScale))
+  return url.toString()
+}
+
+function scenarioKey(scenario) {
+  return `${scenario.demand.join(',')}|${scenario.holidayScale}`
+}
+
+async function loadComparison(scenario) {
+  const key = scenarioKey(scenario)
+  if (analysis.data && analysisCacheKey === key) {
+    analysis.render(analysis.activeView)
+    return
+  }
+
+  analysisLoadingEl.hidden = false
+  analysisResultEl.hidden = true
+  analysisLoadingEl.innerHTML = '<div><div class="loading-ring"></div><strong>Đang chạy so sánh bốn thuật toán</strong><br><span>Q-learning và SARSA cần huấn luyện theo kịch bản hiện tại, vui lòng chờ.</span></div>'
+  const url = new URL('/api/comparison', API_BASE_URL)
+  url.searchParams.set('demand', scenario.demand.join(','))
+  url.searchParams.set('holiday_scale', String(scenario.holidayScale))
+  const response = await fetch(url)
+  if (!response.ok) throw new Error(`Không thể tải dữ liệu phân tích (${response.status}).`)
+  analysisLoadingEl.hidden = true
+  analysisResultEl.hidden = false
+  analysis.setData(await response.json())
+  analysisCacheKey = key
+}
+
+async function openAnalysis() {
+  let scenario
+  try {
+    scenario = readScenario()
+  } catch (error) {
+    setStatus(error.message, 'danger')
+    return
+  }
+  analysisWasPlaying = playback.playing
+  playback.pause()
+  playPauseEl.textContent = 'Tiếp tục'
+  analysisBackdropEl.hidden = false
+  try {
+    await loadComparison(scenario)
+  } catch (error) {
+    analysisLoadingEl.innerHTML = `<div><strong>Không tải được dữ liệu phân tích</strong><br><span>${error.message}</span></div>`
+  }
+}
+
+function closeAnalysis() {
+  analysisBackdropEl.hidden = true
+  if (analysisWasPlaying) {
+    playback.play()
+    playPauseEl.textContent = 'Tạm dừng'
+  }
+}
+
+function setStatus(message, type = '') {
+  statusBarEl.textContent = message
+  statusBarEl.className = type
+}
+
+function connect(algo, scenario) {
+  if (reconnectTimer) window.clearTimeout(reconnectTimer)
+  reconnectTimer = null
+  if (activeSocket) {
+    activeSocket.onclose = null
+    activeSocket.close()
+  }
+
+  buffer.clear()
+  playback.reset()
+  playback.play()
+  playPauseEl.textContent = 'Tạm dừng'
+  lastRenderedIndex = -1
+  applyConfigEl.disabled = true
+  configHintEl.textContent = algo === 'sac'
+    ? 'Đang chạy SAC với kịch bản mới...'
+    : 'Đang huấn luyện agent theo kịch bản mới, vui lòng chờ...'
+  setStatus('Đang chuẩn bị mô phỏng...', '')
+
+  let socket = null
+  let streamComplete = false
+  socket = connectSimulation({
+    url: buildWsUrl(algo, scenario),
+    onMetadata: (metadata) => {
+      totalWeeks = metadata.total_weeks
+      allocatedM2 = metadata.allocated_m2
+      retailFootprintM2 = metadata.retail_footprint_m2
+      retailStoreAreaM2 = metadata.retail_store_area_m2
+      productLabels = metadata.product_labels
+      holidays = metadata.holidays ?? []
+
+      if (rackBays.length === 0) buildProductBays(productLabels)
+      renderLegend(productLabels)
+      if (algoSelectEl.options.length === 0) {
+        algoSelectEl.innerHTML = metadata.algorithms
+          .map((item) => `<option value="${item.key}">${item.label}</option>`)
+          .join('')
+      }
+      algoSelectEl.value = metadata.algo
+      scrubEl.max = String(totalWeeks - 1)
+      weekInputEl.max = String(totalWeeks)
+      holidayMarksEl.innerHTML = holidays
+        .map((holiday) => `<option value="${holiday.week}" label="${holiday.name}"></option>`)
+        .join('')
+      applyConfigEl.disabled = false
+      configHintEl.textContent = 'Đã áp dụng cấu hình. Dùng thanh thời gian để xem quyết định của agent.'
+      setStatus('Đang nhận dữ liệu mô phỏng...', 'ok')
+    },
+    onRecord: (record) => {
+      buffer.push(record)
+      streamComplete = buffer.length >= totalWeeks
+    },
+    onClose: () => {
+      if (activeSocket !== socket || streamComplete) return
+      setStatus('Mất kết nối backend, đang thử lại...', 'warning')
+      reconnectTimer = window.setTimeout(() => connect(algo, scenario), RECONNECT_DELAY_MS)
+    },
+    onError: () => setStatus('Không thể kết nối backend mô phỏng.', 'danger'),
+  })
+  activeSocket = socket
+}
+
+holidayScaleEl.addEventListener('input', () => {
+  holidayScaleValueEl.textContent = `${Number(holidayScaleEl.value).toLocaleString('vi-VN')}×`
+})
+
+applyConfigEl.addEventListener('click', () => {
+  try {
+    connect(algoSelectEl.value || DEFAULT_ALGO, readScenario())
+  } catch (error) {
+    configHintEl.textContent = error.message
+    setStatus(error.message, 'danger')
+  }
+})
+
+analysisToggleEl.addEventListener('click', openAnalysis)
+analysisCloseEl.addEventListener('click', closeAnalysis)
+analysisBackdropEl.addEventListener('click', (event) => {
+  if (event.target === analysisBackdropEl) closeAnalysis()
+})
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !analysisBackdropEl.hidden) closeAnalysis()
+})
+analysisTabs.forEach((tab) => {
+  tab.addEventListener('click', () => {
+    analysisTabs.forEach((item) => item.classList.toggle('active', item === tab))
+    analysis.render(tab.dataset.view)
+  })
+})
+
+algoSelectEl.addEventListener('change', () => {
+  try {
+    connect(algoSelectEl.value, readScenario())
+  } catch (error) {
+    setStatus(error.message, 'danger')
+  }
+})
+
+playPauseEl.addEventListener('click', () => {
+  if (playback.playing) {
+    playback.pause()
+    playPauseEl.textContent = 'Tiếp tục'
+  } else {
+    playback.play()
+    playPauseEl.textContent = 'Tạm dừng'
+  }
+})
+
+speedEl.addEventListener('change', () => playback.setSpeed(Number(speedEl.value)))
+scrubEl.addEventListener('input', () => {
+  playback.pause()
+  playPauseEl.textContent = 'Tiếp tục'
+  playback.seek(Number(scrubEl.value))
+})
+
+function jumpToWeek() {
+  const week = Number(weekInputEl.value)
+  if (!Number.isInteger(week) || week < 1 || week > totalWeeks) return
+  playback.pause()
+  playPauseEl.textContent = 'Tiếp tục'
+  playback.seek(week - 1)
+}
+
+weekGoEl.addEventListener('click', jumpToWeek)
+weekInputEl.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') jumpToWeek()
+})
+autoOrbitEl.addEventListener('click', () => {
+  controls.autoRotate = !controls.autoRotate
+  autoOrbitEl.textContent = `Xoay tự động: ${controls.autoRotate ? 'bật' : 'tắt'}`
+})
+
+const raycaster = new THREE.Raycaster()
+const pointer = new THREE.Vector2()
+renderer.domElement.addEventListener('mousemove', (event) => {
+  if (!lastRecordForTooltip || rackBays.length === 0) {
+    tooltipEl.style.display = 'none'
+    return
+  }
+  pointer.x = (event.clientX / window.innerWidth) * 2 - 1
+  pointer.y = -(event.clientY / window.innerHeight) * 2 + 1
+  raycaster.setFromCamera(pointer, camera)
+  const hit = raycaster.intersectObjects(hoverMeshes, false)[0]
+  if (!hit || !hit.object.parent.visible) {
+    tooltipEl.style.display = 'none'
+    return
+  }
+  const index = hit.object.userData.productIndex
+  const units = Math.round(lastRecordForTooltip.inventory_after[index])
+  const occupied = lastRecordForTooltip.inventory_footprint[index]
+  const allocated = allocatedM2[index]
+  tooltipEl.innerHTML = `<strong>${productLabels[index]}</strong><br>Tồn kho: ${units} sản phẩm<br>Diện tích: ${occupied.toFixed(1)} / ${allocated.toFixed(1)} m²`
+  tooltipEl.style.display = 'block'
+  tooltipEl.style.left = `${event.clientX + 14}px`
+  tooltipEl.style.top = `${event.clientY + 14}px`
+})
+renderer.domElement.addEventListener('mouseleave', () => { tooltipEl.style.display = 'none' })
+
+function renderProductPanel(record) {
+  productPanelEl.innerHTML = productLabels
+    .map((label, index) => {
+      const color = `#${toHexColor(PRODUCT_COLORS[index])}`
+      const order = Math.round(record.order_qty[index])
+      const inventory = Math.round(record.inventory_after[index])
+      const area = record.inventory_footprint[index].toFixed(1)
+      return `<div class="row"><span class="legend-name"><span class="swatch" style="background:${color};color:${color}"></span>${label}</span><span>+${order} · ${inventory} sp · ${area} m²</span></div>`
+    })
+    .join('')
+}
+
+function currentHoliday(week) {
+  const zeroBasedWeek = week - 1
+  return holidays.find((holiday) => Math.abs(zeroBasedWeek - holiday.week) <= holiday.width_weeks)
+}
+
+function updateStatus(record) {
+  const overCapacity = record.retail_m2_after_order >= record.retail_m2_capacity * 0.98
+  if (record.stockout_units > 0) {
+    setStatus(`Tuần ${record.week}: thiếu ${record.stockout_units} sản phẩm — nhu cầu vượt tồn kho`, 'danger')
+  } else if (overCapacity) {
+    setStatus(`Tuần ${record.week}: diện tích kho gần đầy, agent phải giới hạn đơn nhập`, 'warning')
+  } else {
+    setStatus(`Tuần ${record.week}: vận hành ổn định trong giới hạn ${retailStoreAreaM2.toFixed(0)} m²`, 'ok')
+  }
+}
+
+function updateCurrentWeek(record, index) {
+  setRackInventory(record)
+  lastRecordForTooltip = record
+  scrubEl.value = String(index)
+  weekLabelEl.textContent = `Tuần ${record.week} / ${totalWeeks}`
+  weeklyCostEl.textContent = formatVnd(record.total_cost)
+  cumulativeCostEl.textContent = formatVnd(record.cumulative_cost)
+  stockoutEl.textContent = record.stockout_units > 0 ? `${record.stockout_units} sản phẩm` : 'Không'
+  storeUsageEl.textContent = `${record.retail_m2_after_order.toFixed(1)} / ${record.retail_m2_capacity.toFixed(1)} m² · ${record.retail_m2_pct.toFixed(0)}%`
+  procurementEl.textContent = formatVnd(record.procurement)
+  storageEl.textContent = formatVnd(record.storage)
+  shortageEl.textContent = formatVnd(record.shortage)
+
+  const visibleRecords = buffer.records.slice(0, index + 1)
+  const cumulativeRevenue = visibleRecords.reduce((sum, item) => sum + item.revenue, 0)
+  const profit = cumulativeRevenue - record.cumulative_cost
+  revenueEl.textContent = formatVnd(cumulativeRevenue)
+  profitEl.textContent = formatVnd(profit)
+  profitEl.className = profit >= 0 ? 'positive' : 'negative'
+  renderProductPanel(record)
+  updateStatus(record)
+
+  const holiday = currentHoliday(record.week)
+  holidayNoteEl.textContent = holiday
+    ? `Cao điểm ${holiday.name}: nhu cầu tăng, cần theo dõi nguy cơ thiếu hàng.`
+    : 'Tuần thường: nhu cầu chịu ảnh hưởng mùa vụ và ngày trong tuần.'
+}
+
+function formatVnd(value) {
+  return new Intl.NumberFormat('vi-VN', {
+    style: 'currency',
+    currency: 'VND',
+    notation: 'compact',
+    maximumFractionDigits: 1,
+  }).format(value)
 }
 
 window.addEventListener('resize', () => {
@@ -479,257 +615,31 @@ window.addEventListener('resize', () => {
   camera.updateProjectionMatrix()
   renderer.setSize(window.innerWidth, window.innerHeight)
   labelRenderer.setSize(window.innerWidth, window.innerHeight)
+  if (!analysisBackdropEl.hidden && analysis.data) analysis.render(analysis.activeView)
 })
-
-// --- WebSocket wiring -------------------------------------------------
-
-const buffer = new RecordBuffer()
-const playback = new Playback(buffer)
-let productLabels = []
-let allocatedCartons = null
-let totalDays = null
-let holidays = []
-
-connectSimulation({
-  url: WS_URL,
-  onMetadata: (metadata) => {
-    totalDays = metadata.total_days
-    allocatedCartons = metadata.allocated_cartons
-    productLabels = metadata.product_labels
-    holidays = metadata.holidays ?? []
-
-    renderLegend(productLabels)
-    buildRoom(metadata.rack_groups, productLabels)
-
-    scrubEl.max = String(totalDays - 1)
-    dayInputEl.max = String(totalDays)
-
-    holidayMarksEl.innerHTML = holidays
-      .map((holiday) => `<option value="${holiday.day - 1}" label="${holiday.name}"></option>`)
-      .join('')
-  },
-  onRecord: (record) => {
-    buffer.push(record)
-  },
-  onClose: () => {
-    console.warn(
-      'Simulation stream closed. Reload the page to reconnect and replay the same cached rollout from the start.',
-    )
-  },
-  onError: (event) => {
-    console.error('WebSocket error — the simulation stream may be interrupted:', event)
-  },
-})
-
-// --- Controls + panels, all reading from `playback` -------------------
-
-const playPauseEl = document.querySelector('#playPause')
-const speedEl = document.querySelector('#speed')
-const scrubEl = document.querySelector('#scrub')
-const holidayMarksEl = document.querySelector('#holidayMarks')
-const dayInputEl = document.querySelector('#dayInput')
-const dayGoEl = document.querySelector('#dayGo')
-const autoOrbitEl = document.querySelector('#autoOrbit')
-const dayLabelEl = document.querySelector('#dayLabel')
-const holidayLabelEl = document.querySelector('#holidayLabel')
-const holidayNoteEl = document.querySelector('#holidayNote')
-const bannerEl = document.querySelector('#banner')
-const tooltipEl = document.querySelector('#tooltip')
-const dailyCostEl = document.querySelector('#dailyCost')
-const cumulativeCostEl = document.querySelector('#cumulativeCost')
-const stockoutEl = document.querySelector('#stockout')
-const productPanelEl = document.querySelector('#productPanel')
-const chartCanvas = document.querySelector('#chart')
-const chartCtx = chartCanvas.getContext('2d')
-
-playPauseEl.addEventListener('click', () => {
-  if (playback.playing) {
-    playback.pause()
-    playPauseEl.textContent = 'Play'
-  } else {
-    playback.play()
-    playPauseEl.textContent = 'Pause'
-  }
-})
-
-speedEl.addEventListener('change', () => {
-  // Local-only: changes how fast `playback` advances through the buffer.
-  // Never triggers a new backend request (FR-05).
-  playback.setSpeed(parseFloat(speedEl.value))
-})
-
-scrubEl.addEventListener('input', () => {
-  playback.pause()
-  playPauseEl.textContent = 'Play'
-  playback.seek(parseInt(scrubEl.value, 10))
-})
-
-function jumpToDay() {
-  const day = parseInt(dayInputEl.value, 10)
-  if (!Number.isFinite(day) || day < 1) return
-  playback.pause()
-  playPauseEl.textContent = 'Play'
-  playback.seek(day - 1)
-}
-
-dayGoEl.addEventListener('click', jumpToDay)
-dayInputEl.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter') jumpToDay()
-})
-
-autoOrbitEl.addEventListener('click', () => {
-  controls.autoRotate = !controls.autoRotate
-  autoOrbitEl.textContent = `Auto-rotate: ${controls.autoRotate ? 'on' : 'off'}`
-})
-
-// --- Hover tooltip, raycast against pallet box meshes -------------------
-
-const raycaster = new THREE.Raycaster()
-const pointer = new THREE.Vector2()
-let lastRecordForTooltip = null
-
-renderer.domElement.addEventListener('mousemove', (event) => {
-  pointer.x = (event.clientX / window.innerWidth) * 2 - 1
-  pointer.y = -(event.clientY / window.innerHeight) * 2 + 1
-
-  if (productRacks.length === 0 || !lastRecordForTooltip) {
-    tooltipEl.style.display = 'none'
-    return
-  }
-
-  raycaster.setFromCamera(pointer, camera)
-  const boxMeshes = []
-  productRacks.forEach((lane) => {
-    ;[...lane.pallets, ...lane.overflowPallets].forEach((pallet) => {
-      pallet.boxMeshes.forEach((mesh) => {
-        mesh.userData.productIndex = lane.productIndex
-        boxMeshes.push(mesh)
-      })
-    })
-  })
-
-  const hits = raycaster.intersectObjects(boxMeshes)
-  if (hits.length === 0) {
-    tooltipEl.style.display = 'none'
-    return
-  }
-
-  const index = hits[0].object.userData.productIndex
-  const units = Math.round(lastRecordForTooltip.warehouse_inventory[index])
-  const occupied = lastRecordForTooltip.wh_cartons_occupied_per_product[index]
-  const allocated = allocatedCartons[index]
-  const fillPct = ((occupied / allocated) * 100).toFixed(0)
-  const overstock = lastRecordForTooltip.overstock_units_per_product[index] > 0
-
-  tooltipEl.innerHTML = `
-    <strong>${productLabels[index]}</strong><br/>
-    ${units} units<br/>
-    ${occupied.toFixed(1)} / ${allocated.toFixed(1)} kiện (${fillPct}%)<br/>
-    ${overstock ? '<span style="color:#ff6b6b">Overstock</span>' : 'Within budget'}
-  `
-  tooltipEl.style.display = 'block'
-  tooltipEl.style.left = `${event.clientX + 14}px`
-  tooltipEl.style.top = `${event.clientY + 14}px`
-})
-
-function applyRecord(record) {
-  productRacks.forEach((lane) => {
-    syncRackPallets(lane, record)
-  })
-}
-
-function renderProductPanel(record) {
-  productPanelEl.innerHTML = productLabels
-    .map((label, index) => {
-      const colorHex = PRODUCT_COLORS[index].toString(16).padStart(6, '0')
-      const units = Math.round(record.warehouse_inventory[index])
-      const occupied = record.wh_cartons_occupied_per_product[index].toFixed(1)
-      const allocated = allocatedCartons[index].toFixed(1)
-      return `<div class="row"><span><span class="swatch" style="background:#${colorHex}"></span>${label}</span><span>${units} units · ${occupied}/${allocated} kiện</span></div>`
-    })
-    .join('')
-}
-
-function currentHoliday(day) {
-  return holidays.find((holiday) => Math.abs(day - holiday.day) <= holiday.width)
-}
-
-function updateBanner(record) {
-  const overstockProducts = productLabels.filter(
-    (_, index) => record.overstock_units_per_product[index] > 0,
-  )
-
-  if (record.stockout) {
-    bannerEl.textContent = '⚠ Stockout today — demand exceeded available warehouse inventory'
-    bannerEl.classList.add('stockout')
-    bannerEl.style.display = 'block'
-  } else if (overstockProducts.length > 0) {
-    bannerEl.textContent = `⚠ Overstock: ${overstockProducts.join(', ')} exceeding allocated floor space`
-    bannerEl.classList.remove('stockout')
-    bannerEl.style.display = 'block'
-  } else {
-    bannerEl.style.display = 'none'
-  }
-}
-
-// The one place the scene, scrub bar, and panels all read the same
-// resolved record for the current index — per Phase 4's Risk mitigation,
-// nothing here reads a second, independently-tracked "current day".
-function updateCurrentDay(record, index) {
-  console.assert(
-    record.day === index + 1,
-    `Shared current-day desync: buffer index ${index} does not match record.day ${record.day}`,
-  )
-
-  applyRecord(record)
-  lastRecordForTooltip = record
-
-  scrubEl.value = String(index)
-  dayLabelEl.textContent = `Day ${record.day} / ${totalDays ?? '-'}`
-  dailyCostEl.textContent = record.daily_cost.toFixed(2)
-  cumulativeCostEl.textContent = record.cumulative_cost.toFixed(2)
-  stockoutEl.textContent = record.stockout ? 'yes' : 'no'
-  renderProductPanel(record)
-  updateBanner(record)
-
-  const holiday = currentHoliday(record.day)
-  if (holiday) {
-    holidayLabelEl.textContent = holiday.name
-    holidayNoteEl.textContent =
-      `Peak period: ${holiday.name} (day ${holiday.day - holiday.width}–${holiday.day + holiday.width}) — ` +
-      'demand is elevated, watch for stockout risk.'
-  } else {
-    holidayLabelEl.textContent = ''
-    holidayNoteEl.textContent = ''
-  }
-}
-
-// --- Playback loop, decoupled from network arrival pace ---------------
 
 let lastFrameTime = null
-
 function animate(now) {
   requestAnimationFrame(animate)
-  controls.update()
-
-  const deltaMs = lastFrameTime !== null ? now - lastFrameTime : 0
+  const deltaMs = lastFrameTime === null ? 0 : now - lastFrameTime
   lastFrameTime = now
-
+  controls.update()
   if (deltaMs > 0) {
     playback.tick(deltaMs)
-    updatePallets(deltaMs)
+    updateBoxAnimations(deltaMs)
   }
 
-  if (productRacks.length > 0) {
+  if (rackBays.length > 0 && playback.currentIndex !== lastRenderedIndex) {
     const record = playback.getCurrentRecord()
     if (record) {
-      updateCurrentDay(record, playback.currentIndex)
+      updateCurrentWeek(record, playback.currentIndex)
+      drawChart(chartCtx, chartCanvas.width, chartCanvas.height, buffer.records, playback.currentIndex, totalWeeks)
+      lastRenderedIndex = playback.currentIndex
     }
-    drawChart(chartCtx, chartCanvas.width, chartCanvas.height, buffer.records, playback.currentIndex, totalDays)
   }
-
   renderer.render(scene, camera)
   labelRenderer.render(scene, camera)
 }
 
+connect(DEFAULT_ALGO, readScenario())
 requestAnimationFrame(animate)

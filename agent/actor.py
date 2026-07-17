@@ -1,4 +1,9 @@
-# agent/actor.py
+"""Mạng Actor của thuật toán Soft Actor-Critic (SAC).
+
+Actor nhận trạng thái kho và sinh lượng đặt hàng liên tục cho từng sản phẩm.
+Đầu ra được giới hạn về ``[0, max_action]`` để luôn phù hợp với ràng buộc
+đặt hàng của môi trường.
+"""
 
 import torch
 import torch.nn as nn
@@ -9,6 +14,7 @@ LOG_STD_MIN = -20
 
 
 class Actor(nn.Module):
+    """Chính sách Gaussian có chặn bằng hàm tanh."""
 
     def __init__(
             self,
@@ -18,6 +24,7 @@ class Actor(nn.Module):
 
         super().__init__()
 
+        # Buffer đi cùng model khi chuyển CPU/GPU nhưng không được tối ưu.
         self.register_buffer(
             "max_action",
             torch.FloatTensor(max_action)
@@ -44,6 +51,7 @@ class Actor(nn.Module):
         )
 
     def forward(self, state):
+        """Trả về trung bình và log độ lệch chuẩn của phân phối hành động."""
 
         x = F.relu(
             self.fc1(state)
@@ -66,6 +74,7 @@ class Actor(nn.Module):
         return mean, log_std
 
     def sample(self, state):
+        """Lấy mẫu hành động và log-xác suất bằng reparameterization trick."""
 
         mean, log_std = self.forward(state)
 
@@ -76,12 +85,14 @@ class Actor(nn.Module):
             std
         )
 
+        # rsample giữ đường truyền gradient từ hành động về Actor.
         z = normal.rsample()
 
         action = torch.tanh(z)
 
         log_prob = normal.log_prob(z)
 
+        # Hiệu chỉnh log-xác suất theo Jacobian của phép biến đổi tanh.
         log_prob -= torch.log(
             1 - action.pow(2) + 1e-6
         )
@@ -91,6 +102,7 @@ class Actor(nn.Module):
             keepdim=True
         )
 
+        # Chuyển miền [-1, 1] sang lượng đặt hàng [0, max_action].
         action_scaled = (
             (action + 1) / 2
         ) * self.max_action
@@ -101,18 +113,23 @@ class Actor(nn.Module):
         )
 
     def act(self, state):
+        """Sinh hành động tất định từ trung bình, dùng khi đánh giá mô hình."""
 
-        state = torch.FloatTensor(
-            state
+        device = next(self.parameters()).device
+        state = torch.as_tensor(
+            state,
+            dtype=torch.float32,
+            device=device
         ).unsqueeze(0)
 
-        mean, _ = self.forward(state)
+        with torch.no_grad():
+            mean, _ = self.forward(state)
 
-        action = torch.tanh(mean)
+            action = torch.tanh(mean)
 
-        action = (
-            (action + 1) / 2
-        ) * self.max_action
+            action = (
+                (action + 1) / 2
+            ) * self.max_action
 
         return (
             action

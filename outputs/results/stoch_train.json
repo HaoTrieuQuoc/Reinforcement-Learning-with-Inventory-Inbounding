@@ -1,1 +1,0 @@
-{"rewards": [-3609.358369999998], "costs": [360935837000.0], "stockouts": [0.0], "inv_levels": [152.38794528490877], "times": [8.679200172424316], "train_time": 8.694991827011108, "env": "Stochastic Supply", "env_key": "stoch", "state_dim": 48, "action_dim": 5}

@@ -1,9 +1,37 @@
-.DS_Store
-.venv
-.vscode 
-.claude
-.ck.json
-.mcp.json__pycache__/
-*.pyc
-.agents/
+# File và thư mục ẩn chỉ dùng trên máy cá nhân
+.*
+!.gitignore
+!.env.example
+
+# Môi trường Python và cache
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Phụ thuộc và sản phẩm build của giao diện
+dashboard/frontend/node_modules/
+dashboard/frontend/dist/
+
+# Ghi chú làm việc và kế hoạch nội bộ
+*_GUIDE.md
 plans/
+_check_*.py
+
+# Bản thảo và tài liệu tham khảo không thuộc bản nộp mã nguồn
+docx/
+paper/
+paper_v1.md
+*.docx
+*.aux
+*.fdb_latexmk
+*.fls
+*.log
+
+# Chỉ công bố báo cáo cuối cùng, không công bố các PDF tham khảo
+*.pdf
+!REL-REPORT-FINAL.pdf
+
+# Chỉ checkpoint dùng bởi bản demo cuối được đưa lên kho mã nguồn
+outputs/*
+!outputs/actor.pth

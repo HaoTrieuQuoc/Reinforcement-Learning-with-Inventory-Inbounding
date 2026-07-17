@@ -1,8 +1,12 @@
 """Self-contained rollout wrapper for the 3D dashboard backend.
 
-Independent of ui/app.py and pipeline.py by design (see plan.md Research
-Summary item 3) — this repo already has two independent copies of similar
-rollout logic, this is a third.
+Tách biệt với giao diện Streamlit và pipeline huấn luyện để backend có thể
+khởi động độc lập, tải checkpoint một lần và phát dữ liệu qua WebSocket.
+
+Mirrors the weekly/m² retail model ui/app.py already runs
+(env/weekly_retail_env.py's WeeklyRetailEnv) and its 4-algorithm comparison
+(Random baseline, Q-learning, SARSA, SAC-AlphaLR), instead of the old
+daily/carton MultiEchelonEnv model.
 
 Does not modify env/, agent/, or config.py.
 """
@@ -16,8 +20,10 @@ import torch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 import config
-from env.multi_echelon_env import MultiEchelonEnv
+from env.weekly_retail_env import WeeklyRetailEnv, RETAIL_FOOTPRINT_M2, RETAIL_STORE_AREA_M2
 from env.advanced_demand_generator import HolidayDemandGenerator
+from agent.q_learning import QLearningAgent
+from agent.sarsa import SARSAAgent
 from agent.sac_alphalr import SACAlphaLR
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -25,136 +31,174 @@ ACTOR_PATH = os.path.join(REPO_ROOT, "outputs", "actor.pth")
 
 PRODUCT_LABELS = ["iPhone", "iPad", "MacBook", "Apple Watch", "AirPods"]
 
-DEFAULT_SEED = 42
-
-# Which products appear on each physical rack in the dashboard's 3D view.
-# Purely a rendering grouping (config.NUM_RACKS_VISUAL / RACK_CAPACITY_CARTONS)
-# — the env has no notion of per-rack capacity, only a total carton budget.
-# All 3 racks carry all 5 products side by side (not one rack per product):
-# a real warehouse rack holds a mix of goods, not a single SKU, so each
-# product's pallets are split evenly across all NUM_RACKS_VISUAL racks
-# (see main.js's buildRoom/syncRackPallets, which divides each product's
-# count by len(RACK_GROUPS) accordingly) instead of being confined to one
-# dedicated rack.
-RACK_GROUPS = [
-    {"rack": i, "label": label, "product_indices": list(range(config.NUM_PRODUCTS))}
-    for i, label in enumerate(["Rack A", "Rack B", "Rack C"][:config.NUM_RACKS_VISUAL])
+# Algorithm keys the dashboard can stream, in comparison order — mirrors
+# ui/app.py's results dict order (Random -> Q-learning -> SARSA -> SAC).
+ALGORITHMS = [
+    {"key": "random", "label": "Ngẫu nhiên"},
+    {"key": "q_learning", "label": "Q-learning"},
+    {"key": "sarsa", "label": "SARSA"},
+    {"key": "sac", "label": "SAC-AlphaLR"},
 ]
+ALGORITHM_KEYS = [a["key"] for a in ALGORITHMS]
 
-# Static holiday/event windows the demand generator applies a multiplier
-# around (env/advanced_demand_generator.py's HolidayDemandGenerator.holidays)
-# — not derived from the seeded rollout itself, just the fixed calendar the
-# generator always uses. Exposed so the frontend can mark these days on the
-# scrub bar without duplicating the day/width table by hand.
+DEFAULT_SEED = 42
+TRAIN_EPISODES = 200
+
+# EPISODE_LENGTH (365 days) isn't a multiple of PLAN_DAYS (7), so an
+# unbounded "while not done" loop would run a 53rd, 1-day partial week.
+# ui/app.py avoids that by hard-capping at 52 weeks; matched here so the
+# dashboard and Streamlit report the same rollout for a given algo/seed.
+NUM_WEEKS = 52
+
+# Static holiday/event windows, converted from the demand generator's
+# day-based calendar (env/advanced_demand_generator.py's
+# HolidayDemandGenerator.holidays) to week-based, since the dashboard now
+# scrubs through weeks (0-51) instead of days (0-364).
 HOLIDAYS = [
-    {"day": day, "name": info["name"], "width": info["width"]}
+    {
+        "week": day // 7,
+        "name": info["name"],
+        "width_weeks": max(1, info["width"] // 7),
+    }
     for day, info in HolidayDemandGenerator().holidays.items()
 ]
 
-_TARGET_BUFFER = (
-    config.MIN_INVENTORY
-    + config.BUFFER_MULTIPLIER * config.AVG_DAILY_DEMAND * config.REPLENISHMENT_CYCLE_DAYS
-)
+# Each product's *fair-share* floor budget: how much of RETAIL_STORE_AREA_M2
+# it "should" occupy given its normal weekly demand. This is the
+# denominator the dashboard's fill-ratio bar and overstock coloring use —
+# the m²-based analogue of the old carton model's PER_PRODUCT_CARTON_CAP.
+_WEEKLY_DEMAND_M2 = np.array(config.BUSINESS_CONFIG["normal_daily_demand"], dtype=np.float32) * 7 * RETAIL_FOOTPRINT_M2
 
 
-def compute_allocated_cartons() -> np.ndarray:
-    """Per-product share of TOTAL_WAREHOUSE_CARTONS.
-
-    Reads config.PER_PRODUCT_CARTON_CAP directly rather than recomputing the
-    split locally: that constant is now the actual hard cap
-    env/multi_echelon_env.py enforces per product (see its comment for why
-    an aggregate-only cap let one product monopolize the whole warehouse),
-    so the dashboard must show the same numbers the agent is bound by.
-    """
-    return config.PER_PRODUCT_CARTON_CAP
+def compute_allocated_m2() -> np.ndarray:
+    return (RETAIL_STORE_AREA_M2 * _WEEKLY_DEMAND_M2 / np.sum(_WEEKLY_DEMAND_M2)).astype(np.float32)
 
 
-def compute_overstock_per_product(warehouse_inventory: np.ndarray) -> np.ndarray:
-    """Per-product overstock units for a given warehouse inventory snapshot.
-
-    Mirrors env/multi_echelon_env.py step()'s internal formula (lines
-    230-237): target_buffer = MIN_INVENTORY + BUFFER_MULTIPLIER *
-    AVG_DAILY_DEMAND * REPLENISHMENT_CYCLE_DAYS, then
-    max(warehouse_inventory - target_buffer, 0) per product. The env only
-    exposes np.sum() of this in info["overstock_units"], not the per-product
-    breakdown the dashboard's P2 story (rack color) needs.
-    """
-    return np.maximum(np.asarray(warehouse_inventory) - _TARGET_BUFFER, 0)
-
-
-def load_actor():
-    """Load the trained checkpoint. Raises FileNotFoundError if missing."""
-    if not os.path.exists(ACTOR_PATH):
-        raise FileNotFoundError(
-            f"Trained checkpoint not found at {ACTOR_PATH}. "
-            "Run pipeline.py to train/produce outputs/actor.pth first."
-        )
-
-    env = MultiEchelonEnv()
-    state_dim = env.observation_space.shape[0]
-    action_dim = env.action_space.shape[0]
-    max_action = env.action_space.high
-    agent = SACAlphaLR(state_dim, action_dim, max_action, "cpu")
-    agent.actor.load_state_dict(torch.load(ACTOR_PATH, map_location="cpu"))
-    agent.actor.eval()
-    return agent
+def build_holidays(holiday_scale: float = 1.0) -> dict:
+    """Return a dashboard-only holiday scenario without mutating config."""
+    holidays = {}
+    for day, values in config.BUSINESS_CONFIG["holidays"].items():
+        peak = np.asarray(values["peak_per_product"], dtype=np.float32)
+        scaled_peak = 1.0 + (peak - 1.0) * holiday_scale
+        holidays[day] = {
+            "name": values["name"],
+            "width": values["width"],
+            "peak_per_product": scaled_peak,
+        }
+    return holidays
 
 
-def run_rollout(seed: int = DEFAULT_SEED) -> list[dict]:
-    """Run one full deterministic 365-day rollout and return per-day records.
+def _make_env(
+    seed: int,
+    demand: np.ndarray | None = None,
+    holiday_scale: float = 1.0,
+) -> WeeklyRetailEnv:
+    generator = HolidayDemandGenerator(
+        mean=demand,
+        holidays=build_holidays(holiday_scale),
+        seed=seed,
+    )
+    return WeeklyRetailEnv(demand_generator=generator)
 
-    Seeded (policy is already deterministic via agent.select_action(...,
-    deterministic=True); the demand generator is NOT seeded by default in
-    MultiEchelonEnv, so it must be seeded explicitly here for the whole
-    rollout to be reproducible run to run) — see plan.md Research Summary
-    item 5.
 
-    Each record is a dict with keys:
-        day: int (1-indexed, 1..config.EPISODE_LENGTH)
-        warehouse_inventory: list[float], per product
-        wh_cartons_occupied: float, total
-        wh_cartons_occupied_per_product: list[float], per product
-        overstock_units_per_product: list[float], per product
-        overstock_units_total: float (sum of the above)
-        overstock_units_total_env: float (info["overstock_units"], for
-            cross-checking overstock_units_total against the env's own
-            aggregate)
-        fill_efficiency_score_per_product: list[float], per product
-        daily_cost: float (info["total_cost"])
-        cumulative_cost: float (running sum of daily_cost)
-        stockout: int (info["stockout"])
-    """
-    agent = load_actor()
-    env = MultiEchelonEnv(demand_generator=HolidayDemandGenerator(seed=seed))
-
+def _rollout_with_policy(env, act_fn) -> list[dict]:
+    """Run one full episode (<=52 weeks) with act_fn(state) -> order_qty,
+    returning per-week records in the shape the WebSocket streams."""
     state = env.reset()
     records = []
     cumulative_cost = 0.0
     done = False
-    while not done:
-        action = agent.select_action(state, deterministic=True)
+    while not done and len(records) < NUM_WEEKS:
+        action = act_fn(state)
         state, _, done, info = env.step(action)
-
-        warehouse_inventory = env.warehouse_inventory.copy()
-        overstock_per_product = compute_overstock_per_product(warehouse_inventory)
-        cartons_per_product = warehouse_inventory / config.UNITS_PER_CARTON
-        daily_cost = float(info["total_cost"])
-        cumulative_cost += daily_cost
+        cumulative_cost += float(info["total_cost"])
 
         records.append({
-            "day": len(records) + 1,
-            "warehouse_inventory": warehouse_inventory.tolist(),
-            "wh_cartons_occupied": float(info["wh_cartons_occupied"]),
-            "wh_cartons_occupied_per_product": cartons_per_product.tolist(),
-            "overstock_units_per_product": overstock_per_product.tolist(),
-            "overstock_units_total": float(np.sum(overstock_per_product)),
-            "overstock_units_total_env": float(info["overstock_units"]),
-            "fill_efficiency_score_per_product": np.asarray(
-                info["fill_efficiency_score"]
-            ).tolist(),
-            "daily_cost": daily_cost,
+            "week": len(records) + 1,
+            "order_qty": np.asarray(info["order_qty"]).tolist(),
+            "inventory_after": np.asarray(info["inventory_after"]).tolist(),
+            "inventory_footprint": np.asarray(info["inventory_footprint"]).tolist(),
+            "retail_m2_after_order": float(info["retail_m2_after_order"]),
+            "retail_m2_capacity": float(info["retail_m2_capacity"]),
+            "retail_m2_pct": float(info["retail_m2_pct"]),
+            "procurement": float(info["procurement"]),
+            "storage": float(info["storage"]),
+            "shortage": float(info["shortage"]),
+            "revenue": float(info["revenue"]),
+            "sold_units": int(info["sold_units"]),
+            "total_cost": float(info["total_cost"]),
             "cumulative_cost": cumulative_cost,
-            "stockout": int(info["stockout"]),
+            "stockout_units": int(info["stockout_units"]),
         })
 
     return records
+
+
+def _load_sac_actor():
+    """Load the WeeklyRetailEnv-compatible trained checkpoint."""
+    if not os.path.exists(ACTOR_PATH):
+        raise FileNotFoundError(
+            f"Trained checkpoint not found at {ACTOR_PATH}. "
+            "Provide an SAC actor trained for WeeklyRetailEnv (state=26, action=5)."
+        )
+
+    state_dim = len(_make_env(DEFAULT_SEED).reset())
+    agent = SACAlphaLR(state_dim, config.NUM_PRODUCTS, config.MAX_ORDER, "cpu")
+    state_dict = torch.load(ACTOR_PATH, map_location="cpu")
+    fc1_weight = state_dict.get("fc1.weight")
+    mean_weight = state_dict.get("mean.weight")
+    if (
+        fc1_weight is None
+        or mean_weight is None
+        or fc1_weight.shape[1] != state_dim
+        or mean_weight.shape[0] != config.NUM_PRODUCTS
+    ):
+        raise ValueError(
+            "outputs/actor.pth is incompatible with WeeklyRetailEnv; "
+            f"expected state={state_dim}, action={config.NUM_PRODUCTS}."
+        )
+    agent.actor.load_state_dict(state_dict)
+    agent.actor.eval()
+    return agent
+
+
+def run_rollout(
+    algo: str,
+    seed: int = DEFAULT_SEED,
+    demand: list[float] | np.ndarray | None = None,
+    holiday_scale: float = 1.0,
+) -> list[dict]:
+    """Run one full deterministic rollout (<=52 weeks) for the given
+    algorithm and return per-week records.
+
+    Seeded so every connection/reconnect (and every process restart)
+    replays the same rollout for a given algo — np.random.seed() covers
+    both the random baseline's own draws and Q-learning/SARSA's
+    epsilon-greedy exploration during training.
+    """
+    if algo not in ALGORITHM_KEYS:
+        raise ValueError(f"Unknown algorithm {algo!r}; expected one of {ALGORITHM_KEYS}")
+
+    demand_array = None if demand is None else np.asarray(demand, dtype=np.float32)
+    if demand_array is not None and demand_array.shape != (config.NUM_PRODUCTS,):
+        raise ValueError(f"demand must contain {config.NUM_PRODUCTS} values")
+    if demand_array is not None and np.any((demand_array < 1) | (demand_array > 200)):
+        raise ValueError("demand values must be between 1 and 200")
+    if not 0.5 <= holiday_scale <= 5.0:
+        raise ValueError("holiday_scale must be between 0.5 and 5.0")
+
+    if algo == "random":
+        np.random.seed(seed)
+        env = _make_env(seed, demand_array, holiday_scale)
+        return _rollout_with_policy(env, lambda state: np.random.uniform(0, config.MAX_ORDER))
+
+    if algo in ("q_learning", "sarsa"):
+        np.random.seed(seed)
+        agent = QLearningAgent() if algo == "q_learning" else SARSAAgent()
+        agent.train_episode(_make_env(seed, demand_array, holiday_scale), episodes=TRAIN_EPISODES)
+        env = _make_env(seed, demand_array, holiday_scale)
+        return _rollout_with_policy(env, lambda state: agent.act(state, train=False))
+
+    agent = _load_sac_actor()
+    env = _make_env(seed, demand_array, holiday_scale)
+    return _rollout_with_policy(env, lambda state: agent.select_action(state, deterministic=True))

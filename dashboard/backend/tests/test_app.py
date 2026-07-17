@@ -1,22 +1,10 @@
-"""Red-phase tests for dashboard/backend/app.py (Phase 1: Backend
-Scaffolding, TDD).
+"""Tests for dashboard/backend/app.py's WebSocket contract.
 
-app.py currently is `raise NotImplementedError` at module level, so every
-test in this file is expected to FAIL at collection/run time (red) — either
-because `fastapi`/`websockets` aren't installed yet (Phase 1 must add a
-dashboard/backend/requirements.txt), or because importing dashboard.backend.app
-raises NotImplementedError. That is the expected red state; do not implement
-app.py from this test file.
-
-Contract under test (from plans/warehouse-3d-dashboard/phase-01-backend-scaffolding.md):
-  - FastAPI app with a `/ws/simulation` WebSocket endpoint.
-  - CORS restricted to http://localhost:5173 (not a wildcard).
-  - Optional `?from_day=` query param, validated/clamped to
-    [0, len(records)-1]; invalid values (negative, out of range,
-    non-integer) close the connection cleanly with an error, not a crash.
-  - On connect: a one-time metadata frame is sent first, containing total
-    day count, per-product labels, and per-product ALLOCATED_M2 -- before
-    the day-by-day record stream begins.
+Covers: FastAPI app with a /ws/simulation endpoint that streams a cached,
+per-algorithm WeeklyRetailEnv rollout (52 weeks, m²-based), an `algo` query
+param selecting between the 4 comparison algorithms, a `from_week` resume
+param, and CORS restricted to the configured Vite dev origins (not a
+wildcard).
 """
 
 import os
@@ -29,125 +17,152 @@ REPO_ROOT = os.path.dirname(
 )
 sys.path.insert(0, REPO_ROOT)
 
-# fastapi/websockets are expected to be added to
-# dashboard/backend/requirements.txt by Phase 1's implementation; they are
-# not installed in this environment yet, so this import itself may fail
-# (that's part of the expected red state, not a test-authoring bug).
 fastapi = pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 import config  # noqa: E402
+from dashboard.backend import app as app_module  # noqa: E402
+from dashboard.backend import rollout  # noqa: E402
 
 
-def _get_app():
-    """Import dashboard.backend.app lazily so collection doesn't hard-fail
-    the whole module if fastapi is missing OR app.py still raises
-    NotImplementedError at import time -- either way, tests below should
-    fail/error, which is the expected red state."""
-    from dashboard.backend import app as app_module
-
-    return app_module.app
+@pytest.fixture(scope="module")
+def client():
+    # Module-scoped: startup preloads SAC; other algorithms are computed and
+    # cached on first use, then reused across every test below.
+    with TestClient(app_module.app) as c:
+        yield c
 
 
 def test_app_module_is_importable_and_exposes_fastapi_app():
-    app = _get_app()
-    assert app is not None
+    assert app_module.app is not None
 
 
-def test_websocket_sends_metadata_frame_before_day_records():
-    app = _get_app()
-    client = TestClient(app)
-
-    with client.websocket_connect("/ws/simulation") as ws:
+def test_websocket_sends_metadata_frame_before_week_records(client):
+    with client.websocket_connect("/ws/simulation?algo=random") as ws:
         metadata = ws.receive_json()
 
-        assert metadata.get("type", "metadata") is not None
-        assert "total_days" in metadata or "day_count" in metadata
-        total_days = metadata.get("total_days", metadata.get("day_count"))
-        assert total_days == config.EPISODE_LENGTH
+        assert metadata["type"] == "metadata"
+        assert metadata["algo"] == "random"
+        assert metadata["total_weeks"] > 0
 
-        assert "product_labels" in metadata
         assert len(metadata["product_labels"]) == config.NUM_PRODUCTS
+        assert len(metadata["allocated_m2"]) == config.NUM_PRODUCTS
 
-        assert "allocated_cartons" in metadata
-        allocated = metadata["allocated_cartons"]
-        assert len(allocated) == config.NUM_PRODUCTS
+        assert {a["key"] for a in metadata["algorithms"]} == set(rollout.ALGORITHM_KEYS)
 
         first_record = ws.receive_json()
-        assert first_record.get("day") == 1
+        assert first_record["week"] == 1
 
 
-def test_websocket_streams_records_in_day_order():
-    app = _get_app()
-    client = TestClient(app)
-
-    with client.websocket_connect("/ws/simulation") as ws:
+def test_websocket_streams_records_in_week_order(client):
+    with client.websocket_connect("/ws/simulation?algo=random") as ws:
         ws.receive_json()  # metadata frame
 
-        seen_days = []
-        for _ in range(5):
-            record = ws.receive_json()
-            seen_days.append(record["day"])
+        seen_weeks = [ws.receive_json()["week"] for _ in range(5)]
 
-        assert seen_days == sorted(seen_days)
-        assert seen_days[0] == 1
+        assert seen_weeks == sorted(seen_weeks)
+        assert seen_weeks[0] == 1
 
 
-def test_websocket_two_connections_receive_identical_records():
-    app = _get_app()
-    client = TestClient(app)
-
-    with client.websocket_connect("/ws/simulation") as ws_a:
+def test_websocket_two_connections_receive_identical_records(client):
+    with client.websocket_connect("/ws/simulation?algo=random") as ws_a:
         ws_a.receive_json()  # metadata
         records_a = [ws_a.receive_json() for _ in range(5)]
 
-    with client.websocket_connect("/ws/simulation") as ws_b:
+    with client.websocket_connect("/ws/simulation?algo=random") as ws_b:
         ws_b.receive_json()  # metadata
         records_b = [ws_b.receive_json() for _ in range(5)]
 
     assert records_a == records_b
 
 
-def test_websocket_invalid_from_day_closes_cleanly():
-    app = _get_app()
-    client = TestClient(app)
+def test_websocket_invalid_algo_closes_cleanly(client):
+    # An unknown algo is rejected before accept(), so the connection itself
+    # never opens — the raise happens on entering the context, not on the
+    # first receive.
+    with pytest.raises(Exception):
+        with client.websocket_connect("/ws/simulation?algo=not_a_real_algo"):
+            pass
 
-    with client.websocket_connect(
-        f"/ws/simulation?from_day={config.EPISODE_LENGTH + 999}"
-    ) as ws:
+
+@pytest.mark.parametrize("algo", ["random", "q_learning", "sarsa", "sac"])
+def test_websocket_accepts_every_algorithm(client, algo):
+    with client.websocket_connect(f"/ws/simulation?algo={algo}") as ws:
+        metadata = ws.receive_json()
+        assert metadata["algo"] == algo
+
+
+def test_websocket_invalid_from_week_closes_cleanly(client):
+    with client.websocket_connect("/ws/simulation?algo=random&from_week=9999") as ws:
         with pytest.raises(Exception):
-            # Connection should be closed cleanly (WebSocketDisconnect or
-            # similar), not hang or crash the server with an unhandled
-            # exception.
             ws.receive_json()
 
 
-def test_websocket_valid_from_day_resumes_stream_at_that_day():
-    app = _get_app()
-    client = TestClient(app)
-
-    resume_day = 10
+def test_websocket_valid_from_week_resumes_stream_at_that_week(client):
+    resume_week = 10
     with client.websocket_connect(
-        f"/ws/simulation?from_day={resume_day}"
+        f"/ws/simulation?algo=random&from_week={resume_week}"
     ) as ws:
         ws.receive_json()  # metadata
         first_record = ws.receive_json()
-        assert first_record["day"] == resume_day + 1 or first_record["day"] == resume_day
+        assert first_record["week"] == resume_week + 1
 
 
-def test_cors_restricts_to_vite_dev_origin_not_wildcard():
-    app = _get_app()
-    client = TestClient(app)
+def test_websocket_applies_manual_demand_scenario(client):
+    with client.websocket_connect(
+        "/ws/simulation?algo=sac&demand=8,5,3,6,14&holiday_scale=1.7"
+    ) as ws:
+        metadata = ws.receive_json()
+        assert metadata["scenario"] == {
+            "normal_daily_demand": [8.0, 5.0, 3.0, 6.0, 14.0],
+            "holiday_scale": 1.7,
+        }
+        assert ws.receive_json()["week"] == 1
 
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "demand=1,2,3",
+        "demand=0,2,3,4,5",
+        "demand=a,2,3,4,5",
+    ],
+)
+def test_websocket_rejects_invalid_manual_demand(client, query):
+    with pytest.raises(Exception):
+        with client.websocket_connect(f"/ws/simulation?algo=sac&{query}"):
+            pass
+
+
+def test_comparison_endpoint_returns_streamlit_equivalent_sections(client):
+    response = client.get("/api/comparison")
+    assert response.status_code == 200
+    payload = response.json()
+    assert set(payload["results"]) == set(rollout.ALGORITHM_KEYS)
+    assert len(payload["scenario"]["holidays"]) > 0
+    for result in payload["results"].values():
+        assert len(result["records"]) == rollout.NUM_WEEKS
+        assert {
+            "total_cost",
+            "procurement",
+            "storage",
+            "shortage",
+            "revenue",
+            "profit",
+            "stockout_units",
+        }.issubset(result["totals"])
+
+
+def test_cors_restricts_to_vite_dev_origins_not_wildcard(client):
     response = client.options(
         "/ws/simulation",
         headers={
-            "Origin": "http://localhost:5173",
+            "Origin": "http://localhost:5175",
             "Access-Control-Request-Method": "GET",
         },
     )
     allow_origin = response.headers.get("access-control-allow-origin")
-    assert allow_origin == "http://localhost:5173"
+    assert allow_origin == "http://localhost:5175"
     assert allow_origin != "*"
 
     response_other = client.options(

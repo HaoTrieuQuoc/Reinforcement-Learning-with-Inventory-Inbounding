@@ -1,6 +1,6 @@
 .PHONY: dashboard dashboard-install dashboard-backend dashboard-frontend dashboard-stop dashboard-test
 
-BACKEND_PORT ?= 8000
+BACKEND_PORT ?= 8010
 FRONTEND_PORT ?= 5175
 
 # Installs backend (pip) and frontend (npm) dependencies for the 3D dashboard.
@@ -10,11 +10,11 @@ dashboard-install:
 
 # Runs uvicorn alone, in the foreground.
 dashboard-backend:
-	python -m uvicorn dashboard.backend.app:app --reload --port $(BACKEND_PORT)
+	VITE_DEV_ORIGIN=http://localhost:$(FRONTEND_PORT) python -m uvicorn dashboard.backend.app:app --reload --port $(BACKEND_PORT)
 
 # Runs the Vite dev server alone, in the foreground.
 dashboard-frontend:
-	cd dashboard/frontend && npx vite --port $(FRONTEND_PORT)
+	cd dashboard/frontend && VITE_BACKEND_PORT=$(BACKEND_PORT) npx vite --port $(FRONTEND_PORT)
 
 # Runs backend + frontend together. Ctrl+C stops both: the trap kills the
 # backgrounded uvicorn process when the foregrounded vite process exits.

@@ -242,12 +242,12 @@ BUFFER_MULTIPLIER = np.array([
 
 # Cost (VND) charged per unit of warehouse inventory held above its
 # target buffer. Originally sized like WH_STORAGE_COST (see
-# env/multi_echelon_env.py), but Phase 2's mandatory sanity-check rollout
+# env/multi_echelon_env.py), but an initial sanity-check rollout
 # showed that scale contributes ~0.02% of total daily cost (invisible) —
 # procurement_cost alone runs into the hundreds of millions/day and
 # dwarfs even the existing storage-cost terms. First recalibrated to 0.5%
 # of PURCHASE_COST per unit (double-digit % contribution under a hoarding
-# rollout), but Phase 3's trained agent still exploited the gap: holding
+# rollout), but the trained agent still exploited the gap: holding
 # one excess unit "pays for itself" vs. reordering after
 # purchase_cost / (0.005*purchase_cost) = 200 days, well inside the
 # 365-day episode, so a long-horizon policy had no incentive to stop

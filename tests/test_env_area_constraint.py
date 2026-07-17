@@ -1,4 +1,4 @@
-"""Phase 2 tests: carton-based warehouse capacity constraint + overstock penalty."""
+"""Kiểm tra ràng buộc sức chứa carton và phạt tồn kho vượt mức."""
 
 import numpy as np
 import pytest

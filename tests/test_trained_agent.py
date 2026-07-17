@@ -1,5 +1,4 @@
-"""Phase 3 tests: trained agent respects carton cap and reduces overstock,
-using the outputs/actor.pth checkpoint currently on disk."""
+"""Kiểm tra checkpoint SAC đang dùng trong bản demo cuối."""
 
 import os
 
@@ -8,75 +7,74 @@ import pytest
 import torch
 
 import config
-from env.multi_echelon_env import MultiEchelonEnv
 from agent.sac_alphalr import SACAlphaLR
+from env.advanced_demand_generator import HolidayDemandGenerator
+from env.weekly_retail_env import WeeklyRetailEnv, RETAIL_STORE_AREA_M2
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ACTOR_PATH = os.path.join(REPO_ROOT, "outputs", "actor.pth")
+NUM_WEEKS = 52
 
 pytestmark = pytest.mark.skipif(
     not os.path.exists(ACTOR_PATH),
-    reason="outputs/actor.pth checkpoint not found",
+    reason="Không tìm thấy checkpoint outputs/actor.pth",
 )
 
 
+def _make_env(seed=42):
+    return WeeklyRetailEnv(HolidayDemandGenerator(seed=seed))
+
+
 def _load_agent(env):
-    sd = env.observation_space.shape[0]
-    ad = env.action_space.shape[0]
-    ma = env.action_space.high
-    agent = SACAlphaLR(sd, ad, ma, "cpu")
+    state_dim = len(env.reset())
+    agent = SACAlphaLR(state_dim, config.NUM_PRODUCTS, config.MAX_ORDER, "cpu")
     agent.actor.load_state_dict(torch.load(ACTOR_PATH, map_location="cpu"))
     agent.actor.eval()
     return agent
 
 
-def _run_episode(env, policy_fn, seed=None):
-    if seed is not None:
-        np.random.seed(seed)
+def _run_weeks(env, policy_fn):
     state = env.reset()
     records = []
     done = False
-    while not done:
-        action = policy_fn(state)
-        state, _, done, info = env.step(action)
+    while not done and len(records) < NUM_WEEKS:
+        state, _, done, info = env.step(policy_fn(state))
         records.append(info)
     return records
 
 
-def test_trained_agent_never_exceeds_carton_cap_over_full_episode():
-    env = MultiEchelonEnv()
+def test_checkpoint_matches_weekly_environment_dimensions():
+    env = _make_env()
     agent = _load_agent(env)
 
-    records = _run_episode(
-        env, lambda s: agent.select_action(s, deterministic=True)
+    assert agent.actor.fc1.in_features == 26
+    assert agent.actor.mean.out_features == config.NUM_PRODUCTS
+
+
+def test_trained_agent_respects_store_area_over_52_weeks():
+    env = _make_env()
+    agent = _load_agent(env)
+    records = _run_weeks(env, lambda state: agent.select_action(state, deterministic=True))
+
+    assert len(records) == NUM_WEEKS
+    for record in records:
+        assert record["retail_m2_after_order"] <= RETAIL_STORE_AREA_M2 + 1e-3
+        assert np.all(np.asarray(record["inventory_after"]) >= 0)
+
+
+def test_trained_agent_cost_lower_than_seeded_random_baseline():
+    trained_env = _make_env(42)
+    agent = _load_agent(trained_env)
+    trained = _run_weeks(
+        trained_env, lambda state: agent.select_action(state, deterministic=True)
     )
 
-    assert len(records) == config.EPISODE_LENGTH
-    for r in records:
-        assert r["wh_cartons_occupied"] <= config.TOTAL_WAREHOUSE_CARTONS + 1e-3
-
-
-def test_trained_agent_overstock_lower_than_random_policy():
-    env_trained = MultiEchelonEnv()
-    agent = _load_agent(env_trained)
-    trained_records = _run_episode(
-        env_trained, lambda s: agent.select_action(s, deterministic=True)
-    )
-    trained_avg_overstock = np.mean(
-        [r["overstock_units"] for r in trained_records]
-    )
-
-    env_random = MultiEchelonEnv()
+    random_env = _make_env(42)
     rng = np.random.default_rng(42)
-
-    def random_policy(_state):
-        low = env_random.action_space.low
-        high = env_random.action_space.high
-        return rng.uniform(low, high).astype(np.float32)
-
-    random_records = _run_episode(env_random, random_policy, seed=42)
-    random_avg_overstock = np.mean(
-        [r["overstock_units"] for r in random_records]
+    random_records = _run_weeks(
+        random_env, lambda _state: rng.uniform(0, config.MAX_ORDER)
     )
 
-    assert trained_avg_overstock < random_avg_overstock
+    assert sum(record["total_cost"] for record in trained) < sum(
+        record["total_cost"] for record in random_records
+    )

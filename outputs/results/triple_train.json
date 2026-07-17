@@ -1,1 +1,0 @@
-{"rewards": [-14396.505328640002], "costs": [1439650532864.0], "stockouts": [0.0], "inv_levels": [0.0], "times": [9.449668407440186], "train_time": 9.449668407440186, "env": "Triple-Echelon (3-Tier)", "env_key": "triple", "state_dim": 74, "action_dim": 15}

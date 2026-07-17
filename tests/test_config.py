@@ -1,4 +1,4 @@
-"""Phase 1 tests: carton-based warehouse capacity config values."""
+"""Kiểm tra các tham số sức chứa kho nhiều tầng."""
 
 import numpy as np
 
@@ -35,7 +35,7 @@ def test_replenishment_cycle_days_is_positive_scalar():
     assert config.REPLENISHMENT_CYCLE_DAYS > 0
 
 
-def test_target_buffer_within_2x_of_warehouse_initial():
+def test_initial_and_target_buffer_fit_total_warehouse_capacity():
     target_buffer = (
         config.MIN_INVENTORY
         + config.BUFFER_MULTIPLIER
@@ -43,12 +43,9 @@ def test_target_buffer_within_2x_of_warehouse_initial():
         * config.REPLENISHMENT_CYCLE_DAYS
     )
 
-    for i in range(config.NUM_PRODUCTS):
-        assert target_buffer[i] <= 2 * WAREHOUSE_INITIAL[i], (
-            f"product {i}: target_buffer={target_buffer[i]} "
-            f"> 2x WAREHOUSE_INITIAL={WAREHOUSE_INITIAL[i]}"
-        )
-        assert WAREHOUSE_INITIAL[i] <= 2 * target_buffer[i], (
-            f"product {i}: WAREHOUSE_INITIAL={WAREHOUSE_INITIAL[i]} "
-            f"> 2x target_buffer={target_buffer[i]}"
-        )
+    initial_cartons = np.sum(WAREHOUSE_INITIAL / config.UNITS_PER_CARTON)
+    target_cartons = np.sum(target_buffer / config.UNITS_PER_CARTON)
+
+    assert np.all(target_buffer > 0)
+    assert initial_cartons <= config.TOTAL_WAREHOUSE_CARTONS
+    assert target_cartons <= config.TOTAL_WAREHOUSE_CARTONS

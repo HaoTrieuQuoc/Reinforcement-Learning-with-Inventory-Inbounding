@@ -1,4 +1,4 @@
-# agent/critic.py
+"""Mạng Critic kép dùng để ước lượng giá trị hành động trong SAC."""
 
 import torch
 import torch.nn as nn
@@ -6,6 +6,7 @@ import torch.nn.functional as F
 
 
 class QNetwork(nn.Module):
+    """Ước lượng một giá trị Q(s, a) từ trạng thái và hành động."""
 
     def __init__(
             self,
@@ -33,6 +34,7 @@ class QNetwork(nn.Module):
             self,
             state,
             action):
+        """Ghép trạng thái với hành động rồi tính giá trị Q."""
 
         x = torch.cat(
             [state, action],
@@ -51,6 +53,7 @@ class QNetwork(nn.Module):
 
 
 class Critic(nn.Module):
+    """Hai mạng Q độc lập giúp hạn chế sai lệch ước lượng quá cao."""
 
     def __init__(
             self,
@@ -73,6 +76,7 @@ class Critic(nn.Module):
             self,
             state,
             action):
+        """Trả về đồng thời Q1(s, a) và Q2(s, a)."""
 
         q1 = self.q1(
             state,
@@ -90,6 +94,7 @@ class Critic(nn.Module):
             self,
             state,
             action):
+        """Chỉ tính Q1; hữu ích khi đánh giá hoặc theo dõi mô hình."""
 
         return self.q1(
             state,
