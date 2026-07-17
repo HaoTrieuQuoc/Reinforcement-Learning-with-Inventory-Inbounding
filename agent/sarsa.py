@@ -1,54 +1,52 @@
 """
-SARSA agent for weekly retail inventory ordering.
-Identical to Q-learning except the TD update uses the *actual* next action
-(on-policy) rather than the greedy max (off-policy).
+SARSA agent (on-policy). Same 2D state as Q-learning but uses the
+actual next action (from ε-greedy policy) for the TD target.
 """
 import numpy as np
-from config import MAX_CAPACITY
-from agent.q_learning import QLearningAgent, _ACTION_VALS, _BUCKET_EDGES, N_ACTIONS
+from config import MAX_ORDER, MAX_CAPACITY
+from agent.q_learning import QLearningAgent, ACTION_VALS, FC_EDGES, INV_EDGES, _disc
 
-def _discretize(val, edges):
-    return max(0, min(int(np.searchsorted(edges, val, side="right")) - 1, len(edges) - 2))
+
+def _find_ab(p, action_val):
+    acts = np.array(ACTION_VALS[p])
+    return int(np.argmin(np.abs(acts - max(0, min(action_val, MAX_ORDER[p])))))
+
 
 class SARSAAgent(QLearningAgent):
-    """On-policy SARSA — same discretisation as Q-learning."""
-
     def __init__(self, lr=0.1, gamma=0.99, eps=0.3, eps_decay=0.995, eps_min=0.01):
         super().__init__(lr, gamma, eps, eps_decay, eps_min)
-        self._last_state = None
-        self._last_action = None
-        self._last_reward = None
 
-    def train_step(self, state, action, reward, next_state, done):
-        """SARSA update: use the *actual* next action (from current policy)."""
+    def train_step(self, state, action, reward, next_state, done, next_action):
         inv = np.clip(state[:5] * MAX_CAPACITY, 0, MAX_CAPACITY)
         n_inv = np.clip(next_state[:5] * MAX_CAPACITY, 0, MAX_CAPACITY)
-        # Roll forward: get the next action via the current policy
-        next_action = self.act(next_state, train=False)  # greedy evaluation for target
+        fc = state[5:10] * 100.0
+        n_fc = next_state[5:10] * 100.0
         for p in range(5):
-            sb = _discretize(inv[p], _BUCKET_EDGES)
-            ab = _discretize(action[p], _ACTION_VALS)
-            nsb = _discretize(n_inv[p], _BUCKET_EDGES)
-            nab = _discretize(next_action[p], _ACTION_VALS)
-            q_next = self.Q[p][nsb, nab]
-            td_target = reward/5 + (0 if done else self.gamma * q_next)
-            self.Q[p][sb, ab] += self.lr * (td_target - self.Q[p][sb, ab])
+            ib = _disc(inv[p], INV_EDGES)
+            fb = _disc(fc[p], FC_EDGES[p])
+            ab = _find_ab(p, action[p])
+            nib = _disc(n_inv[p], INV_EDGES)
+            nfb = _disc(n_fc[p], FC_EDGES[p])
+            nab = _find_ab(p, next_action[p])
+            q_next = self.Q[p][nib, nfb, nab]
+            td_target = reward / 5 + (0 if done else self.gamma * q_next)
+            self.Q[p][ib, fb, ab] += self.lr * (td_target - self.Q[p][ib, fb, ab])
 
     def train_episode(self, env, episodes=100):
-        """Train for a number of full-year episodes."""
         best_cost = float("inf")
         for ep in range(episodes):
             state = env.reset()
             done = False
             ep_cost = 0
+            action = self.act(state, train=True)
             while not done:
-                action = self.act(state, train=True)
                 ns, r, done, info = env.step(action)
-                self.train_step(state, action, r, ns, done)
-                state = ns
+                next_action = self.act(ns, train=True)
+                self.train_step(state, action, r, ns, done, next_action)
+                state, action = ns, next_action
                 ep_cost += info["total_cost"]
             self.on_ep_end()
             if ep_cost < best_cost:
                 best_cost = ep_cost
-        self.eps = 0.01  # near-greedy after training
+        self.eps = 0.01
         return best_cost

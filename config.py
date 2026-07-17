@@ -17,27 +17,27 @@ NUM_PRODUCTS = len(PRODUCTS)
 # ===================================
 
 INITIAL_INVENTORY = np.array([
-    50,
-    40,
-    20,
-    30,
-    60
+    50,   # iPhone
+    30,   # iPad
+    15,   # MacBook
+    30,   # Watch
+    80,   # AirPods
 ], dtype=np.float32)
 
 MAX_CAPACITY = np.array([
-    200,
-    150,
-    80,
-    120,
-    250
+    80,   # iPhone
+    60,   # iPad
+    35,   # MacBook
+    60,   # Watch
+    150,  # AirPods
 ], dtype=np.float32)
 
 MIN_INVENTORY = np.array([
-    20,
-    15,
-    8,
-    10,
-    30
+    8,    # iPhone
+    5,    # iPad
+    3,    # MacBook
+    5,    # Watch
+    15,   # AirPods
 ], dtype=np.float32)
 
 # ===================================
@@ -138,11 +138,11 @@ TRANSPORT_CAPACITY = 150
 # ===================================
 
 MAX_ORDER = np.array([
-    80,   # iPhone  — ~5 × daily demand
-    50,   # iPad    — ~6 × daily demand
-    25,   # MacBook — ~6 × daily demand
-    40,   # Watch   — ~6 × daily demand
-    120,  # AirPods — ~6 × daily demand
+    50,   # iPhone  — ~8 × daily demand (6/day)
+    35,   # iPad    — ~9 × daily demand (4/day)
+    20,   # MacBook — ~10 × daily demand (2/day)
+    35,   # Watch   — ~9 × daily demand (4/day)
+    100,  # AirPods — ~10 × daily demand (10/day)
 ], dtype=np.float32)
 
 MIN_ORDER = np.zeros(NUM_PRODUCTS, dtype=np.float32)
@@ -293,11 +293,11 @@ UNDERSTOCK_WEIGHT = OVERSTOCK_WEIGHT
 # Used for sizing the warehouse target buffer. Should mirror the default
 # values the HolidayDemandGenerator receives from BUSINESS_CONFIG.
 AVG_DAILY_DEMAND = np.array([
-    15,  # iPhone
-    8,   # iPad
-    4,   # MacBook
-    7,   # Watch
-    20,  # AirPods
+    6,   # iPhone  — flagship, hottest seller
+    4,   # iPad    — popular for work/study
+    2,   # MacBook — fewer but high value
+    4,   # Watch   — steady accessory seller
+    10,  # AirPods — most affordable, high volume
 ], dtype=np.float32)
 
 # Number of days of demand the warehouse itself should buffer against
@@ -341,15 +341,22 @@ PER_PRODUCT_CARTON_CAP = (
 # self-contained; keep both copies in sync when changing defaults here.
 
 BUSINESS_CONFIG = {
-    "normal_daily_demand": [15, 8, 4, 7, 20],    # per product
+    "normal_daily_demand": [6, 4, 2, 4, 10],
     "holidays": {
-        # day_of_year: {"name": …, "width": …, "peak": …}
-        20:  {"name": "Tet Nguyen Dan",   "width": 14, "peak": 3.0},
-        100: {"name": "Summer Sale",      "width": 7,  "peak": 1.8},
-        200: {"name": "Back to School",   "width": 21, "peak": 2.0},
-        250: {"name": "Mid-Autumn",       "width": 5,  "peak": 1.5},
-        300: {"name": "Black Friday",     "width": 7,  "peak": 2.8},
-        330: {"name": "Christmas",        "width": 14, "peak": 2.2},
-        355: {"name": "New Year",         "width": 10, "peak": 2.0},
+        # Based on actual Viet Nam consumer behavior:
+        # Tet: people buy new phones as gifts + self-upgrade. iPhone leads.
+        20:  {"name": "Tet Nguyen Dan",   "width": 14, "peak_per_product": [3.5, 2.5, 2.0, 3.0, 3.5]},
+        # Summer Sale: general discount season, moderate boost
+        100: {"name": "Summer Sale",      "width": 7,  "peak_per_product": [1.5, 1.5, 1.3, 1.3, 1.5]},
+        # Back to School: students need laptops/tablets
+        200: {"name": "Back to School",   "width": 21, "peak_per_product": [1.3, 3.5, 3.0, 1.2, 1.3]},
+        # Mid-Autumn: children festival, Watch + AirPods as gifts
+        250: {"name": "Mid-Autumn",       "width": 5,  "peak_per_product": [1.2, 1.3, 1.0, 2.0, 1.5]},
+        # Black Friday: big discounts, popular products sell out
+        300: {"name": "Black Friday",     "width": 7,  "peak_per_product": [3.0, 2.5, 2.0, 2.0, 3.0]},
+        # Christmas: gift giving, AirPods most popular gift item
+        330: {"name": "Christmas",        "width": 14, "peak_per_product": [2.0, 2.0, 1.3, 2.5, 3.5]},
+        # New Year: similar to Tet but smaller
+        355: {"name": "New Year",         "width": 10, "peak_per_product": [2.0, 1.8, 1.5, 2.0, 2.5]},
     },
 }

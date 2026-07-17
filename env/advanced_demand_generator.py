@@ -165,7 +165,7 @@ class HolidayDemandGenerator:
 
     def __init__(self, mean=None, holidays=None, seed=None):
         """mean: np.array length 5 — daily demand per product.
-            holidays: dict of {day_of_year: {"name": …, "width": …, "peak": …}}
+            holidays: dict of {day_of_year: {"name": …, "width": …, "peak_per_product": [5 floats]}}
             Falls back to BUSINESS_CONFIG defaults from config.py.
         """
         if seed is not None:
@@ -179,12 +179,17 @@ class HolidayDemandGenerator:
         else:
             self.mean = np.array(cfg["normal_daily_demand"], dtype=np.float32)
 
-        self.std = np.maximum(self.mean * 0.15, 1)   # ~15 % coefficient of variation
+        self.std = np.maximum(self.mean * 0.15, 1)
 
         if holidays is not None:
             self.holidays = holidays
         else:
-            self.holidays = cfg["holidays"]
+            # Convert peak_per_product to np.array
+            h = {}
+            for d, v in cfg["holidays"].items():
+                h[d] = dict(v)
+                h[d]["peak_per_product"] = np.array(v["peak_per_product"], dtype=np.float32)
+            self.holidays = h
 
     def _holiday_multiplier(self, day):
         mult = np.ones(5, dtype=np.float32)
@@ -192,7 +197,7 @@ class HolidayDemandGenerator:
             dist = abs(day - hday)
             if dist <= config["width"]:
                 intensity = np.cos(np.pi * dist / config["width"]) + 1
-                boost = 1.0 + (config["peak"] - 1.0) * intensity / 2.0
+                boost = 1.0 + (np.array(config["peak_per_product"], dtype=np.float32) - 1.0) * intensity / 2.0
                 mult *= boost
         return mult
 
