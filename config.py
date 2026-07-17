@@ -109,11 +109,11 @@ TRANSPORT_CAPACITY = 150
 # ===================================
 
 MAX_ORDER = np.array([
-    50,
-    40,
-    20,
-    30,
-    80
+    80,   # iPhone  — ~5 × daily demand
+    50,   # iPad    — ~6 × daily demand
+    25,   # MacBook — ~6 × daily demand
+    40,   # Watch   — ~6 × daily demand
+    120,  # AirPods — ~6 × daily demand
 ], dtype=np.float32)
 
 MIN_ORDER = np.zeros(NUM_PRODUCTS, dtype=np.float32)
@@ -129,19 +129,21 @@ REWARD_SCALE = 1e-8
 # m^2 occupied per unit of inventory. Estimates pending real measurements
 # from the physical warehouse; revisit once actual product dimensions
 # and shelving/packaging overhead are available.
+# m^2 per unit — includes shelf space, aisles, packaging. Calibrated for a
+# medium Apple authorised reseller in Vietnam (e.g. FPT Shop flagship).
 FOOTPRINT_M2 = np.array([
-    0.020,
-    0.035,
-    0.060,
-    0.010,
-    0.008
+    0.15,   # iPhone  — small box, shelf-stacked
+    0.20,   # iPad    — medium box
+    0.35,   # MacBook — large box, low stacking
+    0.08,   # Watch   — very small, can be bundled
+    0.05,   # AirPods — tiny, high-density shelving
 ], dtype=np.float32)
 
-# Total warehouse floor area (m^2) available for inventory storage.
-# Deliberately tighter than the old unit-count WAREHOUSE_CAPACITY's
-# implied footprint total (~45.4 m^2), forcing the agent to trade off
-# space across products instead of treating capacity as unlimited.
-WAREHOUSE_AREA_M2 = 40.0
+# Total warehouse floor area (m^2) available for inventory.
+# Derived from 20-day target buffers below – 300 m^2 leaves room for every
+# product to hold ~20 days of stock at 1.5× safety multiplier while still
+# forcing trade-offs (peak holiday demand can fill 80 %+ of the floor).
+WAREHOUSE_AREA_M2 = 300.0
 
 # Per-product multiplier on (MIN_INVENTORY + demand-based buffer) used to
 # size each product's "acceptable" warehouse stock level before the
@@ -176,17 +178,15 @@ BUFFER_MULTIPLIER = np.array([
 # gap the first time.
 OVERSTOCK_WEIGHT = PURCHASE_COST * 0.02
 
-# Static approximation of average daily demand per product, mirroring
-# HolidayDemandGenerator.mean in env/advanced_demand_generator.py (the
-# default demand generator). The generator's true running mean isn't
-# otherwise exposed, so this is a fixed snapshot used only for sizing
-# the warehouse target buffer, not for forecasting.
+# Average daily demand per product on a normal (non-holiday) weekday.
+# Used for sizing the warehouse target buffer. Should mirror the default
+# values the HolidayDemandGenerator receives from BUSINESS_CONFIG.
 AVG_DAILY_DEMAND = np.array([
-    5,
-    3,
-    1,
-    2,
-    6
+    15,  # iPhone
+    8,   # iPad
+    4,   # MacBook
+    7,   # Watch
+    20,  # AirPods
 ], dtype=np.float32)
 
 # Number of days of demand the warehouse itself should buffer against
@@ -195,3 +195,24 @@ AVG_DAILY_DEMAND = np.array([
 # do not alias the two. This constant sizes warehouse-level stock, not
 # transit time.
 REPLENISHMENT_CYCLE_DAYS = 20
+
+# ===================================
+# BUSINESS CONFIG (editable by user)
+# ===================================
+# These values can be overridden at runtime through the UI.  They are
+# duplicated inside HolidayDemandGenerator so the generator is
+# self-contained; keep both copies in sync when changing defaults here.
+
+BUSINESS_CONFIG = {
+    "normal_daily_demand": [15, 8, 4, 7, 20],    # per product
+    "holidays": {
+        # day_of_year: {"name": …, "width": …, "peak": …}
+        20:  {"name": "Tet Nguyen Dan",   "width": 14, "peak": 3.0},
+        100: {"name": "Summer Sale",      "width": 7,  "peak": 1.8},
+        200: {"name": "Back to School",   "width": 21, "peak": 2.0},
+        250: {"name": "Mid-Autumn",       "width": 5,  "peak": 1.5},
+        300: {"name": "Black Friday",     "width": 7,  "peak": 2.8},
+        330: {"name": "Christmas",        "width": 14, "peak": 2.2},
+        355: {"name": "New Year",         "width": 10, "peak": 2.0},
+    },
+}

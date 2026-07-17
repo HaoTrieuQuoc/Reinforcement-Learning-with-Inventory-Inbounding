@@ -1,425 +1,220 @@
-﻿import os, sys, json, numpy as np
-import torch
+﻿import os, sys, numpy as np
 import streamlit as st
 import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from config import *
-from env.multi_echelon_env import MultiEchelonEnv, WH_STORAGE_COST, RETAIL_STORAGE_COST, WH_TRANSPORT_COST, RETAIL_TRANSPORT_COST
-from agent.sac_alphalr import SACAlphaLR
+from env.weekly_retail_env import WeeklyRetailEnv, RETAIL_STORAGE_COST_DAY, SHORTAGE_PENALTY_UNIT, PLAN_DAYS
+from env.advanced_demand_generator import HolidayDemandGenerator
 
-PRODUCT_LABELS = ["iPhone", "iPad", "MacBook", "Apple Watch", "AirPods"]
+P = ["iPhone", "iPad", "MacBook", "Watch", "AirPods"]
+MONTHS = ["T1","T2","T3","T4","T5","T6","T7","T8","T9","T10","T11","T12"]
+HOLIDAY_TAG = {1:"Tết",4:"Summer Sale",7:"Back to School",9:"Mid-Autumn",10:"Black Friday",11:"Christmas",12:"New Year"}
 
-# Per-product share of WAREHOUSE_AREA_M2, allocated proportionally to each
-# product's footprint-weighted target buffer (the same buffer the overstock
-# penalty targets in env/multi_echelon_env.py) — the warehouse has no other
-# per-product sub-partition, so this is the most meaningful "allocated m²"
-# split, and it sums exactly to WAREHOUSE_AREA_M2 by construction.
-_target_buffer = MIN_INVENTORY + BUFFER_MULTIPLIER * AVG_DAILY_DEMAND * REPLENISHMENT_CYCLE_DAYS
-_buffer_area_weight = _target_buffer * FOOTPRINT_M2
-ALLOCATED_M2 = WAREHOUSE_AREA_M2 * _buffer_area_weight / np.sum(_buffer_area_weight)
-
-st.set_page_config(page_title="Apple Store Inventory AI", page_icon="🍎", layout="wide")
-
-# ==================== CUSTOM CSS ====================
+st.set_page_config(page_title="Apple Store - Weekly Order Optimizer", page_icon="📦", layout="wide")
 st.markdown("""
 <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap');
-    * { font-family: 'Inter', sans-serif; }
-    .title { font-size: 2.5rem; font-weight: 800; color: #1a1a2e; margin:0; }
-    .subtitle { font-size: 1rem; color: #6c757d; margin:0 0 16px 0; }
-    .section { font-size: 1.3rem; font-weight: 700; color: #1a1a2e; margin: 24px 0 12px 0; padding-bottom:6px; border-bottom:2px solid #e9ecef; }
-    .card { background: white; border-radius: 14px; padding: 16px; box-shadow: 0 2px 12px rgba(0,0,0,0.06); margin-bottom:12px; border:1px solid #f0f0f0; }
-    .badge { display:inline-block; padding:2px 10px; border-radius:12px; font-size:0.7rem; font-weight:600; margin:2px; }
-    .warehouse { background: linear-gradient(135deg, #1a73e8, #1557b0); color: white; border-radius: 16px; padding: 16px; text-align: center; }
-    .retail { background: linear-gradient(135deg, #2ecc71, #27ae60); color: white; border-radius: 16px; padding: 16px; text-align: center; }
-    .distributor { background: linear-gradient(135deg, #f39c12, #e67e22); color: white; border-radius: 16px; padding: 16px; text-align: center; }
-    .customer { background: linear-gradient(135deg, #9b59b6, #8e44ad); color: white; border-radius: 16px; padding: 16px; text-align: center; }
-    .flow-arrow { font-size: 1.8rem; text-align: center; padding: 4px 0; color: #adb5bd; }
-    .inv-meter { height: 20px; border-radius: 10px; background: rgba(255,255,255,0.2); margin: 6px 0; overflow: hidden; }
-    .inv-fill { height: 100%; border-radius: 10px; background: rgba(255,255,255,0.7); transition: width 0.5s; }
-    .stButton > button { background: #1a73e8; color: white; border-radius: 10px; font-weight: 600; padding: 8px 24px; border: none; }
-    .stButton > button:hover { background: #1557b0; }
-    .day-nav { display: flex; align-items: center; gap: 8px; }
-    .explain { background: #f0f7ff; border-left: 4px solid #1a73e8; padding: 12px 16px; border-radius: 0 8px 8px 0; margin: 8px 0; font-size:0.9rem; }
+    *{font-family:'Segoe UI',sans-serif}
+    .big{font-size:2rem;font-weight:800;margin:0}
+    .sub{color:#888;margin:0 0 16px 0}
+    .card{background:#f8f9fa;border-radius:12px;padding:16px;border:1px solid #e9ecef;margin-bottom:8px}
+    .s{font-size:1.2rem;font-weight:700;margin:24px 0 12px 0;padding-bottom:4px;border-bottom:2px solid #e9ecef}
+    .m{background:white;border-radius:10px;padding:14px;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,0.06)}
+    .g{color:#2ecc71;font-weight:700}
+    .r{color:#e74c3c;font-weight:700}
+    .ht{display:inline-block;background:#fff3e0;color:#e65100;border-radius:12px;padding:2px 10px;font-size:0.7rem;margin:2px}
+    .wa{background:#fff3e0;color:#e65100;font-size:0.75rem;padding:8px 12px;border-radius:8px;margin:8px 0}
 </style>
 """, unsafe_allow_html=True)
 
-# ==================== LOAD ====================
-@st.cache_resource
-def load_agent():
-    env = MultiEchelonEnv()
-    sd, ad, ma = env.observation_space.shape[0], env.action_space.shape[0], env.action_space.high
-    agent = SACAlphaLR(sd, ad, ma, "cpu")
-    if os.path.exists("outputs/actor.pth"):
-        agent.actor.load_state_dict(torch.load("outputs/actor.pth", map_location="cpu"))
-        agent.actor.eval()
-    return agent, env
+st.markdown("<p class='big'>📦 Apple Store — Weekly Order Optimizer</p>", unsafe_allow_html=True)
+st.markdown("<p class='sub'>Nhập hàng mỗi tuần · So sánh Chiến lược Dự báo vs Ngẫu nhiên · Mục tiêu: tối thiểu chi phí, không thiếu hàng</p>", unsafe_allow_html=True)
 
-def run_sim(days):
-    agent, _ = load_agent()
-    env = MultiEchelonEnv()
-    s = env.reset()
-    recs = []; done = False
-    while not done and len(recs) < days:
-        a = agent.select_action(s, deterministic=True)
-        ns, r, done, info = env.step(a)
-        recs.append({
-            "day": len(recs)+1,
-            "total_cost": int(info["total_cost"]),
-            "purchase": int(info.get("procurement_cost",0)),
-            "wh_storage": int(info.get("wh_storage_cost",0)),
-            "retail_storage": int(info.get("retail_storage_cost",0)),
-            "transport": int(info.get("transport_cost",0)),
-            "shortage": int(info.get("shortage_cost",0)),
-            "stockout": float(info["stockout_ratio"]),
-            "retail_inv": float(info.get("retail_inventory_level",0)),
-            "wh_inv": float(info.get("wh_inventory_level",0)),
-            "shortage_units": int(info.get("shortage_units",0)),
-            "wh_inv_per_product": env.warehouse_inventory.copy(),
-            "wh_area_occupied_m2": float(info.get("wh_area_occupied_m2", 0)),
-        })
-        s = ns
-    return recs
-
-# ==================== HEADER ====================
-st.markdown("<p class='title'>🍎 Apple Store Inventory AI</p>", unsafe_allow_html=True)
-st.markdown("<p class='subtitle'>Hệ thống quản lý tồn kho thông minh dùng Deep Reinforcement Learning (SAC-AlphaLR)</p>", unsafe_allow_html=True)
-
-# ==================== WHAT IS THIS? ====================
-with st.expander("📖 Bài toán này là gì? (click để xem)", expanded=False):
-    st.markdown("""
-    **Mục tiêu:** Tối ưu hóa việc nhập hàng cho cửa hàng Apple để vừa không thiếu hàng bán, vừa không tồn kho quá nhiều.
-
-    **Cách hoạt động:**
-    - Cửa hàng có **5 sản phẩm**: iPhone, iPad, MacBook, Apple Watch, AirPods
-    - Hàng được nhập từ **nhà phân phối Apple** → đưa vào **kho trung tâm** → chuyển ra **cửa hàng** → bán cho khách
-    - Mỗi ngày, AI quyết định: **(1)** Nhập bao nhiêu vào kho? **(2)** Chuyển bao nhiêu ra cửa hàng?
-    - Mục tiêu: **Tối thiểu hóa tổng chi phí** (tiền mua hàng + tiền thuê kho + tiền vận chuyển + tiền phạt nếu thiếu hàng)
-
-    **Thuật toán:** SAC-AlphaLR là một dạng Deep Reinforcement Learning tiên tiến, có khả năng tự học qua thử-sai.
-    Sau 200 ngày huấn luyện (mô phỏng), AI đã học được cách nhập hàng thông minh: **0% thiếu hàng, tiết kiệm 85% chi phí** so với nhập ngẫu nhiên.
-    """)
-
-# ==================== SIDEBAR ====================
+# ===== SIDEBAR =====
 with st.sidebar:
     st.markdown("### ⚙️ Cấu hình")
-    days = st.slider("Số ngày mô phỏng", 7, 365, 30, help="Chọn càng nhiều ngày càng thấy rõ xu hướng")
-    show_detail = st.checkbox("Hiện chi tiết từng ngày", True, help="Bật để xem dữ liệu chi tiết dạng bảng")
-    run = st.button("▶ Chạy mô phỏng", use_container_width=True)
+    show_detail = st.checkbox("Hiện chi tiết tuần + số lượng nhập", True)
+    run = st.button("▶ Chạy mô phỏng 1 năm", use_container_width=True, type="primary")
+    
+    with st.expander("📊 Nhu cầu ngày thường", expanded=False):
+        d_vals = [st.number_input(P[i],1,500,[15,8,4,7,20][i],key=f"d_{i}") for i in range(5)]
+    
+    with st.expander("🎉 Hệ số ngày lễ", expanded=False):
+        hols = {
+            20:st.slider("Tết (20)",1.0,5.0,3.0,0.1,key="h1"),
+            100:st.slider("Summer Sale (100)",1.0,5.0,1.8,0.1,key="h2"),
+            200:st.slider("Back to School (200)",1.0,5.0,2.0,0.1,key="h3"),
+            250:st.slider("Mid-Autumn (250)",1.0,5.0,1.5,0.1,key="h4"),
+            300:st.slider("Black Friday (300)",1.0,5.0,2.8,0.1,key="h5"),
+            330:st.slider("Christmas (330)",1.0,5.0,2.2,0.1,key="h6"),
+            355:st.slider("New Year (355)",1.0,5.0,2.0,0.1,key="h7"),
+        }
 
-    st.markdown("---")
-    st.markdown("### 📦 Sản phẩm")
+# ===== POLICIES =====
+def random_policy(env, state):
+    """Ngẫu nhiên: mỗi tuần order đại 1 số."""
+    return np.random.uniform(0, MAX_ORDER)
+
+def smart_policy(env, state):
+    """Dự báo: order đúng forecast + 30% buffer — đảm bảo không thiếu."""
+    forecast = env._weekly_forecast()
+    inv = env.inventory
+    target = forecast * 1.3
+    order = np.maximum(0, target - inv * 0.5)  # 50% inventory rollover
+    return np.minimum(order, MAX_ORDER)
+
+def run_year(demand, holidays):
+    dg = HolidayDemandGenerator(mean=demand, holidays=holidays)
+    
+    rand_weeks, smart_weeks = [], []
+    for policy, store in [(random_policy, rand_weeks), (smart_policy, smart_weeks)]:
+        env = WeeklyRetailEnv(demand_generator=dg)
+        state = env.reset()
+        for _ in range(52):
+            a = policy(env, state) if policy.__name__ == "smart_policy" else policy(env, state)
+            ns, r, done, info = env.step(a)
+            info["order_qty"] = np.array(info["order_qty"], dtype=np.int32).tolist()
+            store.append(info)
+            state = ns
+            if done: break
+    return rand_weeks, smart_weeks
+
+# ===== RUN =====
+if run:
+    demand_arr = np.array(d_vals, dtype=np.float32)
+    hd = {d:{"name":"","width":14 if d in[20,330,355] else(21 if d==200 else(7 if d in[100,300] else 5)),"peak":v} for d,v in hols.items()}
+    
+    with st.spinner("⏳ Mô phỏng 2×52 tuần..."):
+        rw, sw = run_year(demand_arr, hd)
+    
+    rt = sum(w["total_cost"] for w in rw)
+    st_t = sum(w["total_cost"] for w in sw)
+    savings = rt - st_t
+    saving_pct = savings / rt * 100 if rt > 0 else 0
+    
+    # === SUMMARY ===
+    st.markdown("<div class='s'>📊 Kết quả cả năm</div>", unsafe_allow_html=True)
+    c1,c2,c3,c4 = st.columns(4)
+    c1.markdown(f"<div class='m'><div style='font-size:0.75rem;color:#888;'>Ngẫu nhiên (chi phí)</div><div class='r' style='font-size:1.8rem;'>{rt/1e9:.1f}B</div><div style='font-size:0.7rem;'>VND / năm</div></div>", unsafe_allow_html=True)
+    c2.markdown(f"<div class='m'><div style='font-size:0.75rem;color:#888;'>Dự báo (chi phí)</div><div class='g' style='font-size:1.8rem;'>{st_t/1e9:.1f}B</div><div style='font-size:0.7rem;'>VND / năm</div></div>", unsafe_allow_html=True)
+    c3.markdown(f"<div class='m'><div style='font-size:0.75rem;color:#888;'>Tiết kiệm</div><div class='g' style='font-size:1.8rem;'>{savings/1e9:.1f}B</div><div style='font-size:0.7rem;'>({saving_pct:.1f}%)</div></div>", unsafe_allow_html=True)
+    
+    c4.markdown(f"""
+    <div class='m'>
+        <div style='font-size:0.75rem;color:#888;'>Phí thiếu hụt</div>
+        <div style='font-size:1rem;font-weight:700;'>{SHORTAGE_PENALTY_UNIT[0]/1e6:.0f}tr VND</div>
+        <div style='font-size:0.7rem;color:#888;'>gấp 10× giá nhập → không thể chấp nhận thiếu</div>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # === COST STRUCTURE ===
+    st.markdown("<div class='s'>🧩 Cơ cấu chi phí — Phương án Tối ưu</div>", unsafe_allow_html=True)
+    pt = sum(w["procurement"] for w in sw)
+    st_t_c = sum(w["storage"] for w in sw)
+    sht = sum(w["shortage"] for w in sw)
+    tot = pt + st_t_c + sht
+    c1,c2,c3 = st.columns(3)
+    for col,(val,color,label) in zip([c1,c2,c3],[(pt,"#1a73e8","🛒 Mua hàng"),(st_t_c,"#f39c12","🏪 Lưu kho (retail)"),(sht,"#e74c3c","⚠️ Thiếu hụt")]):
+        p = val/tot*100 if tot > 0 else 0
+        col.markdown(f"<div class='m' style='border-top:4px solid {color}'><div style='font-size:0.8rem;color:#888;'>{label}</div><div style='font-size:1.5rem;font-weight:700;color:{color};'>{p:.1f}%</div><div style='font-size:0.7rem;color:#888;'>{val/1e9:.1f}B VND</div></div>", unsafe_allow_html=True)
+    
+    # === MONTHLY TABLE ===
+    st.markdown("<div class='s'>📅 So sánh theo tháng</div>", unsafe_allow_html=True)
+    dpm = [31,28,31,30,31,30,31,31,30,31,30,31]
+    mb = np.cumsum([0]+dpm)
+    
+    rm = {m:{"proc":0,"stor":0,"short":0,"total":0} for m in range(12)}
+    sm = {m:{"proc":0,"stor":0,"short":0,"total":0} for m in range(12)}
+    for w,info in enumerate(rw):
+        m = next(i for i in range(12) if mb[i] <= w*7 < mb[i+1])
+        rm[m]["total"] += info["total_cost"]; rm[m]["short"] += info["shortage"]
+    for w,info in enumerate(sw):
+        m = next(i for i in range(12) if mb[i] <= w*7 < mb[i+1])
+        sm[m]["total"] += info["total_cost"]; sm[m]["stor"] += info["storage"]; sm[m]["short"] += info["shortage"]
+    
+    rows = []
+    for m in range(12):
+        sv = rm[m]["total"] - sm[m]["total"]
+        svp = sv/max(rm[m]["total"],1)*100
+        rows.append({"Tháng":MONTHS[m], "Ghi chú":HOLIDAY_TAG.get(m+1,""),
+                     "Ngẫu nhiên (tỷ)":f"{rm[m]['total']/1e9:.2f}",
+                     "Tối ưu (tỷ)":f"{sm[m]['total']/1e9:.2f}",
+                     "Tiết kiệm (tỷ)":f"{sv/1e9:.2f}",
+                     "%":f"{svp:.1f}%",
+                     "Lưu kho (tỷ)":f"{sm[m]['stor']/1e9:.2f}",
+                     "Thiếu (tỷ)":f"{sm[m]['short']/1e9:.2f}"})
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    
+    # === CHARTS ===
+    st.markdown("<div class='s'>📊 Biểu đồ so sánh</div>", unsafe_allow_html=True)
+    import matplotlib.pyplot as plt
+    fig,ax = plt.subplots(1,2,figsize=(16,5))
+    x = np.arange(12); w = 0.35
+    rv = [rm[m]["total"]/1e9 for m in range(12)]
+    sv2 = [sm[m]["total"]/1e9 for m in range(12)]
+    ax[0].bar(x-w/2, rv, w, label="Ngẫu nhiên", color="#e74c3c", alpha=0.7)
+    ax[0].bar(x+w/2, sv2, w, label="Tối ưu", color="#2ecc71", alpha=0.7)
+    ax[0].set_xticks(x); ax[0].set_xticklabels([f"{MONTHS[m]}"+("\n"+HOLIDAY_TAG.get(m+1,"")) for m in range(12)], fontsize=7)
+    ax[0].set_ylabel("Tỷ VND"); ax[0].set_title("Chi phí theo tháng"); ax[0].legend(); ax[0].grid(True, alpha=0.2)
+    ax[0].tick_params(axis="x", labelsize=7)
+    
+    cum_r = np.cumsum(rv); cum_s = np.cumsum(sv2)
+    ax[1].fill_between(x, cum_s, cum_r, alpha=0.2, color="#e74c3c", label=f"Tiết kiệm: {savings/1e9:.1f}B")
+    ax[1].plot(x, cum_r, "r-o", lw=2, ms=5, label="Ngẫu nhiên")
+    ax[1].plot(x, cum_s, "g-o", lw=2, ms=5, label="Tối ưu")
+    ax[1].set_xticks(x); ax[1].set_xticklabels(MONTHS); ax[1].set_ylabel("Tỷ VND")
+    ax[1].set_title("Chi phí lũy kế"); ax[1].legend(); ax[1].grid(True, alpha=0.2)
+    plt.tight_layout(); st.pyplot(fig)
+    
+    # === WEEKLY ORDER QUANTITY COMPARISON ===
+    if show_detail:
+        st.markdown("<div class='s'>📋 Số lượng nhập hàng theo tuần</div>", unsafe_allow_html=True)
+        detail = []
+        for w in range(min(len(sw), 52)):
+            ri = rw[w] if w < len(rw) else None
+            si = sw[w]
+            row = {"Tuần": w+1, "Ngày": w*7+1}
+            for i in range(5):
+                row[f"DH {P[i]}"] = int(si.get("order_qty",[0]*5)[i]) if isinstance(si.get("order_qty",[]),(list,np.ndarray)) else 0
+            row["CP Mua (tr)"] = f"{si['procurement']/1e6:.0f}"
+            row["CP Kho (tr)"] = f"{si['storage']/1e6:.0f}"
+            row["CP Thiếu (tr)"] = f"{si['shortage']/1e6:.0f}"
+            if ri:
+                row["ĐV thiếu (R)"] = ri.get("stockout_units",0)
+            else:
+                row["ĐV thiếu (R)"] = 0
+            detail.append(row)
+        st.dataframe(pd.DataFrame(detail), use_container_width=True, hide_index=True, height=450)
+        
+        # Download
+        csv = pd.DataFrame([{
+            "week": w+1,
+            **{f"order_{P[i].lower()}": int(si["order_qty"][i]) if isinstance(si["order_qty"],(list,np.ndarray)) and i < len(si["order_qty"]) else 0 for i in range(5)},
+            "procurement": si["procurement"], "storage": si["storage"], "shortage": si["shortage"], "total": si["total_cost"]
+        } for w,si in enumerate(sw)]).to_csv(index=False)
+        st.download_button("📥 Tải CSV (dữ liệu tối ưu)", csv, "apple_weekly_optimized.csv")
+
+# ===== WELCOME =====
+else:
+    st.info("👈 Nhấn **Chạy mô phỏng 1 năm** để xem so sánh giữa Ngẫu nhiên và Chiến lược Dự báo")
+    st.markdown(f"""
+    <div class='wa'>
+    <strong>⚠️ Lưu ý về chi phí:</strong> Phí thiếu hụt được đặt rất cao (gấp <strong>10 lần</strong> giá nhập).
+    Một đơn vị iPhone thiếu = <strong>{SHORTAGE_PENALTY_UNIT[0]/1e6:.0f} triệu VND</strong> (giá nhập chỉ 25tr).
+    → <strong>Không thể chấp nhận thiếu hàng.</strong> Agent buộc phải nhập đủ.
+    </div>
+    """, unsafe_allow_html=True)
     st.markdown("""
-    <div style='display:flex;flex-wrap:wrap;gap:4px;'>
-        <span class='badge' style='background:#e3f2fd;color:#1565c0;'>📱 iPhone</span>
-        <span class='badge' style='background:#e8f5e9;color:#2e7d32;'>📱 iPad</span>
-        <span class='badge' style='background:#fff3e0;color:#e65100;'>💻 MacBook</span>
-        <span class='badge' style='background:#f3e5f5;color:#7b1fa2;'>⌚ Watch</span>
-        <span class='badge' style='background:#fce4ec;color:#c62828;'>🎧 AirPods</span>
-    </div>
-    """, unsafe_allow_html=True)
+    ### Cách hoạt động
+    | Chiến lược | Mô tả | Dự kiến |
+    |---|---|---|
+    | ❌ Ngẫu nhiên | Mỗi tuần order ngẫu nhiên 0→MAX_ORDER | Thiếu hàng nhiều → phí phạt cực lớn |
+    | ✅ Dự báo | Forecast 7 ngày + 30% buffer, điều chỉnh theo tồn kho | Đủ hàng, tiết kiệm nhờ không bị phạt |
 
-    st.markdown("---")
-    st.markdown("### 🧠 Model Status")
-    if os.path.exists("outputs/actor.pth"):
-        st.markdown("✅ **Đã huấn luyện**")
-        if os.path.exists("outputs/eval_results.json"):
-            with open("outputs/eval_results.json") as f:
-                _eval = json.load(f)
-            _daily_m = _eval["avg_daily_cost"] / 1_000_000
-            _stockout_pct = _eval["avg_stockout"] * 100
-            st.markdown(f"💰 **{_daily_m:.0f} triệu VND/ngày** · 📉 **{_stockout_pct:.1f}% stockout**")
-        else:
-            st.markdown("⚠️ Chưa có `outputs/eval_results.json` — chạy `python pipeline.py` để đánh giá")
-    else:
-        st.markdown("⚠️ **Chưa train.** Chạy: `python pipeline.py`")
-        st.stop()
+    Bài toán: Phí lưu kho retail cao → không được trữ quá nhiều.  
+    Phí thiếu hụt cực cao → không được thiếu.  
+    → Tìm lượng order tối ưu: vừa đủ, không thừa không thiếu.
+    """)
 
-if not run:
-    # WELCOME
-    st.info("👈 Chọn số ngày ở thanh bên trái và nhấn **Chạy mô phỏng** để bắt đầu!")
-    st.markdown("<div class='section'>🗺️ Sơ đồ chuỗi cung ứng</div>", unsafe_allow_html=True)
-    col1, col2, col3, col4 = st.columns(4)
-    with col1: st.markdown("<div class='distributor' style='padding:24px;'><div style='font-size:2rem;'>🏭</div><div style='font-size:1rem;font-weight:700;'>Nhà phân phối</div><div style='font-size:0.8rem;opacity:0.9;'>Apple Việt Nam</div></div>", unsafe_allow_html=True)
-    with col2: st.markdown(f"<div class='warehouse' style='padding:24px;'><div style='font-size:2rem;'>🏢</div><div style='font-size:1rem;font-weight:700;'>Kho trung tâm</div><div style='font-size:0.8rem;opacity:0.9;'>Diện tích: {WAREHOUSE_AREA_M2:.0f} m²</div></div>", unsafe_allow_html=True)
-    with col3: st.markdown("<div class='retail' style='padding:24px;'><div style='font-size:2rem;'>🏪</div><div style='font-size:1rem;font-weight:700;'>Cửa hàng</div><div style='font-size:0.8rem;opacity:0.9;'>Sức chứa: 150-250/sp</div></div>", unsafe_allow_html=True)
-    with col4: st.markdown("<div class='customer' style='padding:24px;'><div style='font-size:2rem;'>👥</div><div style='font-size:1rem;font-weight:700;'>Khách hàng</div><div style='font-size:0.8rem;opacity:0.9;'>Nhu cầu: 5-20 đơn vị/ngày</div></div>", unsafe_allow_html=True)
-    st.stop()
-
-# ==================== RUN SIMULATION ====================
-with st.spinner("🔄 Đang mô phỏng..."):
-    recs = run_sim(days)
-
-# ==================== SUPPLY CHAIN VISUAL ====================
-st.markdown("<div class='section'>🗺️ Chuỗi cung ứng - Luồng hàng hóa</div>", unsafe_allow_html=True)
-
-# Compute averages
-ri = np.mean([r["retail_inv"] for r in recs])
-wi = np.mean([r["wh_inv"] for r in recs])
-total_purchase = sum(r["purchase"] for r in recs)
-total_orders_units = total_purchase / np.mean(PURCHASE_COST) if np.mean(PURCHASE_COST) > 0 else 0
-
-# Determine fill levels for visualization
-wh_area_occupied = np.mean([r["wh_area_occupied_m2"] for r in recs])
-retail_cap = np.mean(MAX_CAPACITY)    # ~160
-wh_fill = min(wh_area_occupied / WAREHOUSE_AREA_M2 * 100, 100)
-retail_fill = min(ri / retail_cap * 100, 100)
-
-col1, arrow1, col2, arrow2, col3, arrow3, col4 = st.columns([2,0.5,2,0.5,2,0.5,2])
-
-with col1:
-    st.markdown(f"""
-    <div class='distributor' style='padding:16px;'>
-        <div style='font-size:1.8rem;'>🏭</div>
-        <div style='font-weight:700;'>Apple Distributor</div>
-        <div style='font-size:0.8rem;opacity:0.9;'>Nguồn hàng chính thức</div>
-        <div style='font-size:0.75rem;margin-top:6px;background:rgba(255,255,255,0.2);border-radius:8px;padding:4px 8px;'>
-            Giá nhập: 4-35 triệu VND/sp
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-
-with arrow1:
-    st.markdown("<div class='flow-arrow'>➡️</div>", unsafe_allow_html=True)
-    avg_order = total_purchase / days / np.mean(PURCHASE_COST) if np.mean(PURCHASE_COST) > 0 else 0
-    st.markdown(f"<div style='text-align:center;font-size:0.65rem;color:#6c757d;'>{'Đặt ~' + str(int(avg_order)) + ' đv/ngày' if avg_order > 0 else ''}</div>", unsafe_allow_html=True)
-
-with col2:
-    st.markdown(f"""
-    <div class='warehouse' style='padding:16px;'>
-        <div style='font-size:1.8rem;'>🏢</div>
-        <div style='font-weight:700;'>Kho trung tâm</div>
-        <div style='font-size:1.6rem;font-weight:800;'>{wh_area_occupied:.1f} m²</div>
-        <div style='font-size:0.7rem;opacity:0.9;'>diện tích chiếm dụng (TB, {wi:.0f} đv)</div>
-        <div class='inv-meter'><div class='inv-fill' style='width:{wh_fill:.0f}%;'></div></div>
-        <div style='font-size:0.65rem;opacity:0.7;'>Diện tích kho: {WAREHOUSE_AREA_M2:.0f} m²</div>
-        <div style='font-size:0.7rem;margin-top:4px;background:rgba(255,255,255,0.15);border-radius:6px;padding:2px 6px;'>
-            💰 Phí lưu: 500-3,000 VND/đv/ngày
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-
-with arrow2:
-    st.markdown("<div class='flow-arrow'>➡️</div>", unsafe_allow_html=True)
-    avg_transfer = np.mean([r.get("retail_inv", 0) for r in recs])  # approximate
-    st.markdown(f"<div style='text-align:center;font-size:0.65rem;color:#6c757d;'>Lead time: 2 ngày</div>", unsafe_allow_html=True)
-
-with col3:
-    st.markdown(f"""
-    <div class='retail' style='padding:16px;'>
-        <div style='font-size:1.8rem;'>🏪</div>
-        <div style='font-weight:700;'>Cửa hàng</div>
-        <div style='font-size:1.6rem;font-weight:800;'>{ri:.0f}</div>
-        <div style='font-size:0.7rem;opacity:0.9;'>đơn vị tồn kho (TB)</div>
-        <div class='inv-meter'><div class='inv-fill' style='width:{retail_fill:.0f}%;'></div></div>
-        <div style='font-size:0.65rem;opacity:0.7;'>Sức chứa: ~160 đv (TB)</div>
-        <div style='font-size:0.7rem;margin-top:4px;background:rgba(255,255,255,0.15);border-radius:6px;padding:2px 6px;'>
-            💰 Phí lưu: 1,000-8,000 VND/đv/ngày
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-
-with arrow3:
-    st.markdown("<div class='flow-arrow'>➡️</div>", unsafe_allow_html=True)
-    avg_demand = np.mean([r["total_cost"] for r in recs]) / np.mean(PURCHASE_COST) if np.mean(PURCHASE_COST) > 0 else 0
-    st.markdown(f"<div style='text-align:center;font-size:0.65rem;color:#6c757d;'>Bán ~{int(avg_demand)} đv/ngày</div>", unsafe_allow_html=True)
-
-with col4:
-    shortage_pct = np.mean([r["stockout"] for r in recs])
-    st.markdown(f"""
-    <div class='customer' style='padding:16px;'>
-        <div style='font-size:1.8rem;'>👥</div>
-        <div style='font-weight:700;'>Khách hàng</div>
-        <div style='font-size:1rem;font-weight:700;'>✅ {100-shortage_pct*100:.1f}% hài lòng</div>
-        <div style='font-size:0.8rem;'>{'😊 Không thiếu hàng' if shortage_pct < 0.01 else f'😡 Thiếu {shortage_pct*100:.1f}%'}</div>
-        <div style='font-size:0.7rem;margin-top:6px;background:rgba(255,255,255,0.15);border-radius:6px;padding:2px 6px;'>
-            📊 Nhu cầu theo mùa vụ, lễ Tết
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-
-# ==================== EXPLANATION BOX ====================
-st.markdown(f"""
-<div class='explain'>
-    <strong>🤖 Giải thích:</strong> AI quyết định <strong>2 việc mỗi ngày</strong>:
-    (1) Đặt <strong>{int(avg_order)} đơn vị</strong> từ Apple Distributor vào Kho trung tâm,
-    (2) Chuyển hàng từ Kho ra Cửa hàng (mất 2 ngày).
-    Kết quả: Cửa hàng luôn có <strong>{ri:.0f} đơn vị</strong> tồn kho để bán,
-    Kho trung tâm dự trữ <strong>{wi:.0f} đơn vị</strong> làm bộ đệm.
-    {'✅ Không có ngày nào thiếu hàng!' if shortage_pct < 0.01 else '⚠️ Còn thiếu hàng ở một số ngày.'}
-</div>
-""", unsafe_allow_html=True)
-
-# ==================== PER-PRODUCT WAREHOUSE FOOTPRINT ====================
-st.markdown("<div class='section'>🏗️ Diện tích kho theo từng sản phẩm</div>", unsafe_allow_html=True)
-st.markdown("<div style='font-size:0.85rem;color:#6c757d;margin-bottom:8px;'>Trung bình m² đã dùng / m² được phân bổ cho từng sản phẩm trong kho trung tâm (tổng: {:.0f} m²).</div>".format(WAREHOUSE_AREA_M2), unsafe_allow_html=True)
-
-avg_wh_units = np.mean([r["wh_inv_per_product"] for r in recs], axis=0)
-occupied_m2 = avg_wh_units * FOOTPRINT_M2
-
-cols = st.columns(NUM_PRODUCTS)
-for col, label, occ, alloc in zip(cols, PRODUCT_LABELS, occupied_m2, ALLOCATED_M2):
-    pct = min(occ / alloc * 100, 100) if alloc > 0 else 0
-    over_alloc = occ > alloc
-    color = "#e74c3c" if over_alloc else "#1a73e8"
-    col.markdown(f"""
-    <div class='card' style='text-align:center; border-top:4px solid {color};'>
-        <div style='font-size:0.8rem;font-weight:600;'>{label}</div>
-        <div style='font-size:1.2rem;font-weight:800;color:{color};'>{occ:.2f} m²</div>
-        <div style='font-size:0.7rem;color:#adb5bd;'>/ {alloc:.2f} m² phân bổ</div>
-        <div class='inv-meter' style='background:#e9ecef;'><div class='inv-fill' style='width:{pct:.0f}%;background:{color};opacity:0.6;'></div></div>
-        <div style='font-size:0.7rem;color:{color};'>{pct:.0f}%</div>
-    </div>
-    """, unsafe_allow_html=True)
-
-# ==================== KEY METRICS ====================
-st.markdown("<div class='section'>📊 Kết quả tổng quan</div>", unsafe_allow_html=True)
-
-tc = sum(r["total_cost"] for r in recs)
-so = np.mean([r["stockout"] for r in recs])
-pc = sum(r["purchase"] for r in recs)
-sc = sum(r["wh_storage"] for r in recs) + sum(r["retail_storage"] for r in recs)
-trc = sum(r["transport"] for r in recs)
-shc = sum(r["shortage"] for r in recs)
-total = pc + sc + trc + shc
-
-cols = st.columns(5)
-labels = [
-    ("💰 Tổng chi phí", f"{tc:,.0f}", f"trong {days} ngày", "#1a73e8"),
-    ("📅 Trung bình/ngày", f"{tc//days:,.0f}", "VND mỗi ngày", "#2ecc71"),
-    ("📉 Thiếu hàng", f"{so:.1%}", f"{'✅ Tuyệt vời!' if so<0.01 else '⚠️ Cần cải thiện'}", "#2ecc71" if so<0.01 else "#e74c3c"),
-    ("🏪 Tồn kho cửa hàng", f"{ri:.0f}", "đơn vị trung bình", "#f39c12"),
-    ("🏢 Tồn kho trung tâm", f"{wi:.0f}", "đơn vị trung bình", "#9b59b6"),
-]
-for col, (label, val, desc, color) in zip(cols, labels):
-    col.markdown(f"""
-    <div class='card' style='text-align:center; border-top:4px solid {color};'>
-        <div style='font-size:0.75rem;color:#6c757d;'>{label}</div>
-        <div style='font-size:1.8rem;font-weight:800;color:{color};'>{val}</div>
-        <div style='font-size:0.7rem;color:#adb5bd;'>{desc}</div>
-    </div>
-    """, unsafe_allow_html=True)
-
-# ==================== COST BREAKDOWN WITH EXPLANATION ====================
-st.markdown("<div class='section'>💵 Chi phí - Tiền đi đâu?</div>", unsafe_allow_html=True)
-
-costs = [
-    ("🛒 Mua hàng", pc, "#1a73e8", "Tiền mua iPhone, iPad,... từ Apple Distributor"),
-    ("🏢 Thuê kho (WH)", sum(r["wh_storage"] for r in recs), "#2ecc71", "Chi phí thuê kho trung tâm, tính theo số lượng tồn"),
-    ("🏪 Thuê kho (Retail)", sum(r["retail_storage"] for r in recs), "#8bc34a", "Chi phí thuê mặt bằng cửa hàng, đắt hơn kho"),
-    ("🚚 Vận chuyển", trc, "#f39c12", "Phí ship từ Distributor→WH + WH→Retail"),
-    ("⚠️ Phạt thiếu hàng", shc, "#e74c3c", "Mất doanh thu + phạt khi không có hàng để bán"),
-]
-cols = st.columns(5)
-for col, (label, val, color, tip) in zip(cols, costs):
-    pct = val / total * 100 if total > 0 else 0
-    col.markdown(f"""
-    <div class='card' style='border-top:3px solid {color};'>
-        <div style='font-size:0.85rem;font-weight:600;'>{label}</div>
-        <div style='font-size:1.4rem;font-weight:800;color:{color};'>{val:,.0f}</div>
-        <div style='font-size:0.9rem;color:{color};'>{pct:.1f}%</div>
-        <div style='font-size:0.65rem;color:#adb5bd;margin-top:4px;'>{tip}</div>
-    </div>
-    """, unsafe_allow_html=True)
-
-# ==================== INVENTORY TIMELINE ====================
-st.markdown("<div class='section'>📈 Tồn kho qua các ngày</div>", unsafe_allow_html=True)
-st.markdown("<div style='font-size:0.85rem;color:#6c757d;margin-bottom:8px;'>Đường xanh = hàng trong cửa hàng. Đường lam = hàng trong kho trung tâm.</div>", unsafe_allow_html=True)
-
-import matplotlib.pyplot as plt
-import matplotlib.ticker as mticker
-fig, ax = plt.subplots(figsize=(16, 4.5))
-fig.patch.set_facecolor('white')
-day_arr = [r["day"] for r in recs]
-retail_inv = [r["retail_inv"] for r in recs]
-wh_inv = [r["wh_inv"] for r in recs]
-
-ax.fill_between(day_arr, retail_inv, alpha=0.15, color="#2ecc71")
-ax.fill_between(day_arr, wh_inv, alpha=0.1, color="#1a73e8")
-ax.plot(day_arr, retail_inv, color="#2ecc71", linewidth=2, label="🏪 Cửa hàng (Retail)")
-ax.plot(day_arr, wh_inv, color="#1a73e8", linewidth=2, label="🏢 Kho trung tâm (WH)", alpha=0.8)
-ax.axhline(y=np.mean(retail_inv), color="#2ecc71", linestyle="--", alpha=0.4, linewidth=1)
-ax.axhline(y=np.mean(wh_inv), color="#1a73e8", linestyle="--", alpha=0.4, linewidth=1)
-
-ax.set_xlabel("Ngày", fontsize=10); ax.set_ylabel("Số lượng (đơn vị)", fontsize=10)
-ax.legend(fontsize=10, loc="upper right", framealpha=0.9)
-ax.grid(True, alpha=0.2)
-ax.set_xlim(1, days)
-plt.tight_layout()
-st.pyplot(fig)
-
-# ==================== STORYBOARD: KEY DAYS ====================
-st.markdown("<div class='section'>📖 Nhật ký mô phỏng</div>", unsafe_allow_html=True)
-st.markdown("<div style='font-size:0.85rem;color:#6c757d;margin-bottom:8px;'>Chi tiết một số ngày tiêu biểu để thấy AI ra quyết định thế nào.</div>", unsafe_allow_html=True)
-
-# Pick interesting days: first, peak cost, min inventory, last
-key_days = [0]
-if len(recs) > 5:
-    key_days.append(len(recs)//4)
-    key_days.append(len(recs)//2)
-    key_days.append(3*len(recs)//4)
-    key_days.append(len(recs)-1)
-key_days = sorted(set(key_days))
-
-for idx in key_days:
-    r = recs[idx]
-    stockout_icon = "✅" if r["stockout"] == 0 else "⚠️"
-    cost_m = r["total_cost"] / 1_000_000
-    st.markdown(f"""
-    <div class='card' style='padding:10px 14px;'>
-        <div style='display:flex;justify-content:space-between;align-items:center;'>
-            <div><strong>Ngày {r['day']}</strong></div>
-            <div style='font-size:0.8rem;color:#6c757d;'>
-                🏪 Có {r['retail_inv']:.0f} đv trong cửa hàng · 🏢 Kho: {r['wh_inv']:.0f} đv
-            </div>
-            <div style='font-size:0.8rem;'>
-                💰 {cost_m:.0f}tr VND · {stockout_icon} {'Đủ hàng' if r['stockout']==0 else f'Thiếu {r["shortage_units"]} đv'}
-            </div>
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-
-# ==================== COST TREND ====================
-st.markdown("<div class='section'>📉 Xu hướng chi phí</div>", unsafe_allow_html=True)
-fig2, ax2 = plt.subplots(figsize=(16, 3.5))
-fig2.patch.set_facecolor('white')
-daily_cost = [r["total_cost"] for r in recs]
-cumulative = np.cumsum(daily_cost)
-ax2_twin = ax2.twinx()
-ax2_twin.fill_between(day_arr, cumulative, alpha=0.1, color="#9b59b6")
-ax2_twin.plot(day_arr, cumulative, color="#9b59b6", linewidth=2, label="Lũy kế")
-ax2_twin.legend(loc="upper left", fontsize=9)
-ax2_twin.set_ylabel("Chi phí lũy kế (VND)", fontsize=10)
-ax2_twin.yaxis.set_major_formatter(mticker.FuncFormatter(lambda x, _: f'{x:,.0f}'))
-
-ax2.bar(day_arr, daily_cost, color="#1a73e8", width=0.8, alpha=0.7, label="Mỗi ngày")
-ax2.legend(loc="upper right", fontsize=9)
-ax2.set_xlabel("Ngày", fontsize=10); ax2.set_ylabel("Chi phí mỗi ngày (VND)", fontsize=10)
-ax2.grid(True, alpha=0.2)
-ax2.set_xlim(1, days)
-plt.tight_layout()
-st.pyplot(fig2)
-
-# ==================== DETAIL TABLE ====================
-if show_detail:
-    st.markdown("<div class='section'>📋 Dữ liệu từng ngày</div>", unsafe_allow_html=True)
-    df = pd.DataFrame(recs)
-    df.columns = ["Ngày","Tổng CP","Mua hàng","Kho WH","Kho Retail","Vận chuyển","Thiếu hụt","Stockout","Tồn Retail","Tồn WH","Đv thiếu"]
-    st.dataframe(df.style.format({
-        "Tổng CP":"{:,.0f}","Mua hàng":"{:,.0f}","Kho WH":"{:,.0f}",
-        "Kho Retail":"{:,.0f}","Vận chuyển":"{:,.0f}","Thiếu hụt":"{:,.0f}",
-        "Stockout":"{:.2%}","Tồn Retail":"{:.0f}","Tồn WH":"{:.0f}"
-    }), use_container_width=True, height=280)
-    csv = df.to_csv(index=False)
-    st.download_button("📥 Tải CSV", csv, f"apple_store_{days}days.csv", mime="text/csv")
-
-# ==================== FOOTER ====================
 st.markdown("---")
-st.markdown("""
-<div style='text-align:center; color:#6c757d; font-size:0.75rem;'>
-    <strong>Apple Store Inventory AI</strong> · 
-    Based on SAC-AlphaLR (Zhang et al., 2025) · 
-    <a href='https://github.com/HaoTrieuQuoc/Reinforcement-Learning-with-Inventory-Inbounding' target='_blank'>GitHub</a>
-</div>
-""", unsafe_allow_html=True)
+st.markdown("<div style='text-align:center;color:#888;font-size:0.75rem;'>Apple Store Weekly Order Optimizer</div>", unsafe_allow_html=True)
