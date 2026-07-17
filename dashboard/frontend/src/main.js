@@ -31,7 +31,8 @@ const OVERFLOW_RATIO_CAP = 0.5
 const PALLET_ENTER_RATE_PER_SEC = 3.5
 const PALLET_LEAVE_DURATION_SEC = 0.5
 
-const WS_URL = 'ws://localhost:8000/ws/simulation'
+const BACKEND_PORT = import.meta.env.VITE_BACKEND_PORT || '8000'
+const WS_URL = `ws://localhost:${BACKEND_PORT}/ws/simulation`
 
 const container = document.querySelector('#app')
 const legendEl = document.querySelector('#legend')

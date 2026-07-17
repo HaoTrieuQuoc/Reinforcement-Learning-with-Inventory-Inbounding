@@ -1,7 +1,7 @@
 .PHONY: dashboard dashboard-install dashboard-backend dashboard-frontend dashboard-stop dashboard-test
 
 BACKEND_PORT ?= 8000
-FRONTEND_PORT ?= 5173
+FRONTEND_PORT ?= 5175
 
 # Installs backend (pip) and frontend (npm) dependencies for the 3D dashboard.
 dashboard-install:
