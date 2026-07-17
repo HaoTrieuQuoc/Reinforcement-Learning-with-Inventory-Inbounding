@@ -138,11 +138,11 @@ TRANSPORT_CAPACITY = 150
 # ===================================
 
 MAX_ORDER = np.array([
-    50,
-    40,
-    20,
-    30,
-    80
+    80,   # iPhone  — ~5 × daily demand
+    50,   # iPad    — ~6 × daily demand
+    25,   # MacBook — ~6 × daily demand
+    40,   # Watch   — ~6 × daily demand
+    120,  # AirPods — ~6 × daily demand
 ], dtype=np.float32)
 
 MIN_ORDER = np.zeros(NUM_PRODUCTS, dtype=np.float32)
@@ -209,7 +209,13 @@ UNITS_PER_CARTON = np.array([
 # this constant is a hard wall, not the main disincentive. Retune again
 # after the next post-migration rollout, same as OVERSTOCK_WEIGHT's own
 # tuning history.
-TOTAL_WAREHOUSE_CARTONS = 50.0
+#
+# Rescaled again after AVG_DAILY_DEMAND was tripled (5/3/1/2/6 -> 15/8/4/7/20)
+# to match BUSINESS_CONFIG's real per-product daily demand. The aggregate
+# target buffer grew from ~28 to ~80 cartons at the new demand, so 50 no
+# longer keeps the 1.8x margin above it (it now sits BELOW the buffer,
+# which would hard-cap ordering below what agents need) — rescaled to 144.
+TOTAL_WAREHOUSE_CARTONS = 144.0
 
 # Number of pallet racks the dashboard renders (multiple products share a
 # rack's compartments — see dashboard/frontend/src/roomLayout.js). Purely
@@ -283,16 +289,15 @@ FILL_EFFICIENCY_WEIGHT = OVERSTOCK_WEIGHT * 0.3
 # independent of whether retail has happened to run out yet.
 UNDERSTOCK_WEIGHT = OVERSTOCK_WEIGHT
 
-# HolidayDemandGenerator.mean in env/advanced_demand_generator.py (the
-# default demand generator). The generator's true running mean isn't
-# otherwise exposed, so this is a fixed snapshot used only for sizing
-# the warehouse target buffer, not for forecasting.
+# Average daily demand per product on a normal (non-holiday) weekday.
+# Used for sizing the warehouse target buffer. Should mirror the default
+# values the HolidayDemandGenerator receives from BUSINESS_CONFIG.
 AVG_DAILY_DEMAND = np.array([
-    5,
-    3,
-    1,
-    2,
-    6
+    15,  # iPhone
+    8,   # iPad
+    4,   # MacBook
+    7,   # Watch
+    20,  # AirPods
 ], dtype=np.float32)
 
 # Number of days of demand the warehouse itself should buffer against
@@ -327,3 +332,24 @@ _BUFFER_CARTONS_ALL = _TARGET_BUFFER_ALL / UNITS_PER_CARTON
 PER_PRODUCT_CARTON_CAP = (
     TOTAL_WAREHOUSE_CARTONS * _BUFFER_CARTONS_ALL / np.sum(_BUFFER_CARTONS_ALL)
 ).astype(np.float32)
+
+# ===================================
+# BUSINESS CONFIG (editable by user)
+# ===================================
+# These values can be overridden at runtime through the UI.  They are
+# duplicated inside HolidayDemandGenerator so the generator is
+# self-contained; keep both copies in sync when changing defaults here.
+
+BUSINESS_CONFIG = {
+    "normal_daily_demand": [15, 8, 4, 7, 20],    # per product
+    "holidays": {
+        # day_of_year: {"name": …, "width": …, "peak": …}
+        20:  {"name": "Tet Nguyen Dan",   "width": 14, "peak": 3.0},
+        100: {"name": "Summer Sale",      "width": 7,  "peak": 1.8},
+        200: {"name": "Back to School",   "width": 21, "peak": 2.0},
+        250: {"name": "Mid-Autumn",       "width": 5,  "peak": 1.5},
+        300: {"name": "Black Friday",     "width": 7,  "peak": 2.8},
+        330: {"name": "Christmas",        "width": 14, "peak": 2.2},
+        355: {"name": "New Year",         "width": 10, "peak": 2.0},
+    },
+}

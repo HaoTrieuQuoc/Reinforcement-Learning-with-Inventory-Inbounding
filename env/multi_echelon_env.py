@@ -6,7 +6,7 @@ from env.advanced_demand_generator import HolidayDemandGenerator
 
 
 WAREHOUSE_INITIAL = np.array([
-    150, 100, 50, 80, 200
+    415, 243, 168, 251, 600
 ], dtype=np.float32)
 
 WH_STORAGE_COST = np.array([

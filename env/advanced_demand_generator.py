@@ -163,22 +163,28 @@ class ProductLaunchDemandGenerator:
 
 class HolidayDemandGenerator:
 
-    def __init__(self, seed=None):
+    def __init__(self, mean=None, holidays=None, seed=None):
+        """mean: np.array length 5 — daily demand per product.
+            holidays: dict of {day_of_year: {"name": …, "width": …, "peak": …}}
+            Falls back to BUSINESS_CONFIG defaults from config.py.
+        """
         if seed is not None:
             np.random.seed(seed)
 
-        self.mean = np.array([5, 3, 1, 2, 6], dtype=np.float32)
-        self.std = np.array([2, 1, 1, 1, 3], dtype=np.float32)
+        from config import BUSINESS_CONFIG as _bc
+        cfg = _bc
 
-        self.holidays = {
-            20:  {"name": "Tet", "width": 14, "peak": 2.5},
-            100: {"name": "Summer Sale", "width": 7, "peak": 1.8},
-            200: {"name": "Back to School", "width": 21, "peak": 2.0},
-            250: {"name": "Mid-Autumn", "width": 5, "peak": 1.4},
-            300: {"name": "Black Friday", "width": 7, "peak": 2.8},
-            330: {"name": "Christmas", "width": 14, "peak": 2.2},
-            355: {"name": "New Year", "width": 10, "peak": 2.0},
-        }
+        if mean is not None:
+            self.mean = np.array(mean, dtype=np.float32)
+        else:
+            self.mean = np.array(cfg["normal_daily_demand"], dtype=np.float32)
+
+        self.std = np.maximum(self.mean * 0.15, 1)   # ~15 % coefficient of variation
+
+        if holidays is not None:
+            self.holidays = holidays
+        else:
+            self.holidays = cfg["holidays"]
 
     def _holiday_multiplier(self, day):
         mult = np.ones(5, dtype=np.float32)
