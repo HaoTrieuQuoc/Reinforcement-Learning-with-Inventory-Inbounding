@@ -10,6 +10,7 @@ from config import *
 from env.advanced_demand_generator import HolidayDemandGenerator
 
 # ---- HIGH retail storage cost (0.1 % of product value / day) ----
+# Reflects the high cost of prime retail space
 RETAIL_STORAGE_COST_DAY = np.array([
     25000,   # iPhone   25M x 0.001
     18000,   # iPad     18M x 0.001
@@ -18,19 +19,31 @@ RETAIL_STORAGE_COST_DAY = np.array([
     4000,    # AirPods   4M x 0.001
 ], dtype=np.float32)
 
-# ---- CRITICAL: shortage penalty >> purchase cost ----
-# A shortage costs FAR MORE than the product itself (lost margin + customer
-# churn + brand damage).  Set to 10× purchase cost so the agent will
-# never stock out intentionally.
-SHORTAGE_PENALTY_UNIT = np.array([
-    250_000_000,   # iPhone   10 × 25M
-    180_000_000,   # iPad     10 × 18M
-    350_000_000,   # MacBook  10 × 35M
-    100_000_000,   # Watch    10 × 10M
-    40_000_000,    # AirPods  10 ×  4M
-], dtype=np.float32)
+# ---- Shortage penalty: 1.5x purchase cost ----
+# Represents lost profit + customer dissatisfaction
+SHORTAGE_PENALTY_UNIT = (PURCHASE_COST * 1.5).astype(np.float32)
 
-PLAN_DAYS = 7          # one planning period
+PLAN_DAYS = 7
+
+# ---- Retail store floor area for a small Apple reseller ----
+# A small store in Viet Nam (like a mall kiosk) has ~15-20 m² for storage
+RETAIL_FOOTPRINT_M2 = np.array([
+    0.10,   # iPhone
+    0.20,   # iPad
+    0.35,   # MacBook
+    0.08,   # Watch
+    0.04,   # AirPods
+], dtype=np.float32)
+RETAIL_STORE_AREA_M2 = 25.0   # backroom: initial stock ~87%
+
+# ---- Retail prices (VND) for revenue calculation ----
+RETAIL_PRICE = np.array([
+    30000000,   # iPhone   — purchase 25M + 20% margin
+    22000000,   # iPad     — purchase 18M + 22% margin
+    42000000,   # MacBook  — purchase 35M + 20% margin
+    14000000,   # Watch    — purchase 10M + 40% margin
+    6000000,    # AirPods  — purchase  4M + 50% margin
+], dtype=np.float32)
 
 def _cap(x, hi):
     return np.minimum(np.maximum(x, 0), hi)
@@ -76,9 +89,17 @@ class WeeklyRetailEnv:
         """
         order_qty = _cap(np.round(order_qty).astype(np.int32), MAX_ORDER)
 
+        # ---- Enforce retail store m² capacity ----
+        current_m2 = np.sum(self.inventory * RETAIL_FOOTPRINT_M2)
+        order_m2 = np.sum(order_qty * RETAIL_FOOTPRINT_M2)
+        if current_m2 + order_m2 > RETAIL_STORE_AREA_M2:
+            scale = max(RETAIL_STORE_AREA_M2 - current_m2, 0) / max(order_m2, 1)
+            order_qty = np.floor(order_qty * scale).astype(np.int32)
+
         # ---- Day 0: place order & receive immediately ----
         procurement_cost = np.sum(order_qty * PURCHASE_COST * PROCUREMENT_WEIGHT)
         self.inventory = _cap(self.inventory + order_qty, MAX_CAPACITY)
+        retail_m2_after_order = float(np.sum(self.inventory * RETAIL_FOOTPRINT_M2))
 
         week_costs = {
             "procurement": procurement_cost,
@@ -86,6 +107,8 @@ class WeeklyRetailEnv:
             "shortage": 0.0,
         }
         week_shortage_units = 0
+        week_revenue = 0.0
+        week_sold_units = 0
         peak_demand_day = 0
         peak_demand_val = 0
 
@@ -98,6 +121,8 @@ class WeeklyRetailEnv:
 
             # sell
             sold = np.minimum(self.inventory, demand)
+            week_revenue += np.sum(sold * RETAIL_PRICE)
+            week_sold_units += int(np.sum(sold))
             shortage = np.maximum(demand - sold, 0)
             week_shortage_units += shortage.sum()
             week_costs["shortage"] += np.sum(shortage * SHORTAGE_PENALTY_UNIT)
@@ -115,14 +140,22 @@ class WeeklyRetailEnv:
         reward = -total * REWARD_SCALE
 
         # build info
+        retail_m2_used = np.sum(self.inventory * RETAIL_FOOTPRINT_M2)
         info = {
             "order_qty": order_qty,
             "procurement": week_costs["procurement"],
             "storage": week_costs["storage"],
             "shortage": week_costs["shortage"],
+            "revenue": float(week_revenue),
+            "sold_units": week_sold_units,
             "total_cost": total,
             "stockout_units": int(week_shortage_units),
             "inventory_after": self.inventory.copy(),
+            "retail_m2_used": float(retail_m2_used),
+            "retail_m2_after_order": retail_m2_after_order,
+            "retail_m2_capacity": RETAIL_STORE_AREA_M2,
+            "retail_m2_pct": float(retail_m2_after_order / RETAIL_STORE_AREA_M2 * 100),
+            "inventory_footprint": (self.inventory * RETAIL_FOOTPRINT_M2).tolist(),
         }
 
         # state for next decision
