@@ -1,0 +1,46 @@
+{
+  "evaluation_seed": 42,
+  "tabular_train_seed": 123,
+  "binding_threshold_pct": 10.0,
+  "results": [
+    {
+      "agent": "sac_alphalr",
+      "weeks": 53,
+      "max_order_clip_rate_pct": 0.0,
+      "footprint_clip_rate_pct": 35.84905660377358,
+      "utilization_pct_mean": 91.95094327263112,
+      "utilization_pct_min": 79.27999985218048,
+      "utilization_pct_max": 99.55999985337257,
+      "weekly_profit_mean": 479153610.6614077,
+      "weekly_profit_total": 25395141365.054607
+    },
+    {
+      "agent": "q_learning",
+      "weeks": 53,
+      "max_order_clip_rate_pct": 0.0,
+      "footprint_clip_rate_pct": 56.60377358490566,
+      "utilization_pct_mean": 94.8301882704474,
+      "utilization_pct_min": 79.59999978542328,
+      "utilization_pct_max": 99.75999963283539,
+      "weekly_profit_mean": 244520139.74985087,
+      "weekly_profit_total": 12959567406.742096
+    },
+    {
+      "agent": "sarsa",
+      "weeks": 53,
+      "max_order_clip_rate_pct": 0.0,
+      "footprint_clip_rate_pct": 45.283018867924525,
+      "utilization_pct_mean": 93.89962213781645,
+      "utilization_pct_min": 72.19999939203262,
+      "utilization_pct_max": 99.51999932527542,
+      "weekly_profit_mean": 46116592.5951094,
+      "weekly_profit_total": 2444179407.540798
+    }
+  ],
+  "gate_passed": false,
+  "binding_agents": [
+    "sac_alphalr",
+    "q_learning",
+    "sarsa"
+  ]
+}

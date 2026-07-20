@@ -81,12 +81,15 @@ class WeeklyRetailEnv:
         The environment then rolls forward PLAN_DAYS days.
         Returns: (next_state, reward, done, info)
         """
-        order_qty = _cap(np.round(order_qty).astype(np.int32), MAX_ORDER)
+        order_qty_requested = np.round(order_qty).astype(np.int32)
+        order_clipped_by_max_order = bool(np.any(order_qty_requested > MAX_ORDER))
+        order_qty = _cap(order_qty_requested, MAX_ORDER)
 
         # ---- Enforce retail store m² capacity ----
         current_m2 = np.sum(self.inventory * RETAIL_FOOTPRINT_M2)
         order_m2 = np.sum(order_qty * RETAIL_FOOTPRINT_M2)
-        if current_m2 + order_m2 > RETAIL_STORE_AREA_M2:
+        order_clipped_by_footprint = bool(current_m2 + order_m2 > RETAIL_STORE_AREA_M2)
+        if order_clipped_by_footprint:
             scale = max(RETAIL_STORE_AREA_M2 - current_m2, 0) / max(order_m2, 1)
             order_qty = np.floor(order_qty * scale).astype(np.int32)
 
@@ -151,6 +154,8 @@ class WeeklyRetailEnv:
             "retail_m2_capacity": RETAIL_STORE_AREA_M2,
             "retail_m2_pct": float(retail_m2_after_order / RETAIL_STORE_AREA_M2 * 100),
             "inventory_footprint": (self.inventory * RETAIL_FOOTPRINT_M2).tolist(),
+            "order_clipped_by_max_order": order_clipped_by_max_order,
+            "order_clipped_by_footprint": order_clipped_by_footprint,
         }
 
         # state for next decision
