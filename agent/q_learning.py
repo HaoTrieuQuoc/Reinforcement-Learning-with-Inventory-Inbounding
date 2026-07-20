@@ -70,8 +70,17 @@ class QLearningAgent:
             order[p] = min(acts[ab], MAX_ORDER[p]) if ab < len(acts) else MAX_ORDER[p]
         return order
 
-    def train_step(self, state, action, reward, next_state, done):
-        """Cập nhật bảng Q theo mục tiêu TD off-policy."""
+    def train_step(self, state, action, reward, next_state, done, per_product_reward=None):
+        """Cập nhật bảng Q theo mục tiêu TD off-policy.
+
+        ``per_product_reward`` (length-5, from ``info["per_product_reward"]``)
+        is each product's own reward contribution — used instead of an even
+        five-way split of the scalar ``reward``, so a product's Q-table only
+        learns from what that product actually earned/cost. Falls back to
+        ``reward / 5`` when not provided, for callers outside the weekly
+        margin-per-m² reward (e.g. other envs/tests still passing a bare
+        scalar reward).
+        """
         inv = np.clip(state[:5] * MAX_CAPACITY, 0, MAX_CAPACITY)
         n_inv = np.clip(next_state[:5] * MAX_CAPACITY, 0, MAX_CAPACITY)
         fc = state[5:10] * 100.0
@@ -86,7 +95,8 @@ class QLearningAgent:
             nib = _disc(n_inv[p], INV_EDGES)
             nfb = _disc(n_fc[p], FC_EDGES[p])
             best_next = np.max(self.Q[p][nib, nfb])
-            td_target = reward / 5 + (0 if done else self.gamma * best_next)
+            product_reward = reward / 5 if per_product_reward is None else per_product_reward[p]
+            td_target = product_reward + (0 if done else self.gamma * best_next)
             self.Q[p][ib, fb, ab] += self.lr * (td_target - self.Q[p][ib, fb, ab])
 
     def on_ep_end(self):
@@ -103,7 +113,7 @@ class QLearningAgent:
             while not done:
                 action = self.act(state, train=True)
                 ns, r, done, info = env.step(action)
-                self.train_step(state, action, r, ns, done)
+                self.train_step(state, action, r, ns, done, info.get("per_product_reward"))
                 state = ns
                 ep_cost += info["total_cost"]
             self.on_ep_end()

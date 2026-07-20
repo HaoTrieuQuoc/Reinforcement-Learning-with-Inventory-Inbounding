@@ -39,6 +39,33 @@ RETAIL_STORE_AREA_M2 = 25.0   # backroom: initial stock ~87%
 # ---- Retail prices (VND) for revenue calculation ----
 RETAIL_PRICE = (PURCHASE_COST * MARGIN_MULTIPLIER).astype(np.float32)
 
+# ---- Margin-per-m² economics (product-mix allocation reward) ----
+# margin_per_m2[p] = profit margin earned per m² of retail footprint a unit
+# occupies — how much a product is "worth" per unit of scarce floor space.
+# Derived here (not config.py) for the same reason RETAIL_PRICE is: it
+# depends on RETAIL_FOOTPRINT_M2, which only exists in this module (this
+# module already does `from config import *`; config.py importing this
+# module back would be circular).
+MARGIN_PER_M2 = (PURCHASE_COST * (MARGIN_MULTIPLIER - 1.0) / RETAIL_FOOTPRINT_M2).astype(np.float32)
+
+# Weight on the margin-per-m² bonus term in the weekly reward. Sized via
+# experiments/ablate_margin_weight.py's ablation (outputs/phase1_margin_weight_ablation.json):
+# a measured (not guessed) unweighted bonus magnitude of ~8.1e9 VND/week at
+# weight=1 vs. the SAC baseline's ~4.8e8 VND/week weekly profit
+# (outputs/phase1_diagnostic.json) gives a profit-preserving ratio of
+# ~0.059; candidates {0.0296, 0.0592, 0.1185} (0.5x/1x/2x that ratio) were
+# ablated with a freshly trained Q-learning agent per candidate. All three
+# produced identical profit/stockout in that ablation — expected, since
+# this runs before Phase 2's tabular-attribution fix and Q-learning's
+# reward/5 split (agent/q_learning.py:89) dilutes the signal too much for
+# 80 training episodes to differentiate between weights yet. Picked the
+# smallest (most conservative) candidate: at 0.0296, the bonus magnitude
+# (~240M VND/week) sits well below weekly profit (~479M), a meaningful
+# nudge without dominating; 0.1185 would already reach ~2x profit magnitude.
+# Revisit after Phase 2's fix if Phase 3's full retrain shows this is too
+# weak to shift product mix.
+MARGIN_BONUS_WEIGHT = 0.0296
+
 def _cap(x, hi):
     return np.minimum(np.maximum(x, 0), hi)
 
@@ -94,7 +121,8 @@ class WeeklyRetailEnv:
             order_qty = np.floor(order_qty * scale).astype(np.int32)
 
         # ---- Day 0: place order & receive immediately ----
-        procurement_cost = np.sum(order_qty * PURCHASE_COST * PROCUREMENT_WEIGHT)
+        procurement_cost_pp = order_qty * PURCHASE_COST * PROCUREMENT_WEIGHT
+        procurement_cost = np.sum(procurement_cost_pp)
         self.inventory = _cap(self.inventory + order_qty, MAX_CAPACITY)
         retail_m2_after_order = float(np.sum(self.inventory * RETAIL_FOOTPRINT_M2))
 
@@ -103,6 +131,11 @@ class WeeklyRetailEnv:
             "storage": 0.0,
             "shortage": 0.0,
         }
+        storage_cost_pp = np.zeros(NUM_PRODUCTS, dtype=np.float64)
+        shortage_cost_pp = np.zeros(NUM_PRODUCTS, dtype=np.float64)
+        shortage_units_pp = np.zeros(NUM_PRODUCTS, dtype=np.float64)
+        revenue_pp = np.zeros(NUM_PRODUCTS, dtype=np.float64)
+        sold_pp = np.zeros(NUM_PRODUCTS, dtype=np.float64)
         week_shortage_units = 0
         week_revenue = 0.0
         week_sold_units = 0
@@ -118,14 +151,19 @@ class WeeklyRetailEnv:
 
             # sell
             sold = np.minimum(self.inventory, demand)
+            revenue_pp += sold * RETAIL_PRICE
             week_revenue += np.sum(sold * RETAIL_PRICE)
+            sold_pp += sold
             week_sold_units += int(np.sum(sold))
             shortage = np.maximum(demand - sold, 0)
             week_shortage_units += shortage.sum()
+            shortage_units_pp += shortage
+            shortage_cost_pp += shortage * SHORTAGE_PENALTY_UNIT
             week_costs["shortage"] += np.sum(shortage * SHORTAGE_PENALTY_UNIT)
             self.inventory -= sold
 
             # storage (charged on end-of-day inventory)
+            storage_cost_pp += self.inventory * RETAIL_STORAGE_COST_DAY
             week_costs["storage"] += np.sum(self.inventory * RETAIL_STORAGE_COST_DAY)
 
             self.day += 1
@@ -134,8 +172,17 @@ class WeeklyRetailEnv:
                 break
 
         total = week_costs["procurement"] + week_costs["storage"] + week_costs["shortage"]
-        profit = float(week_revenue - total)
+        margin_bonus_pp = sold_pp * MARGIN_PER_M2 * MARGIN_BONUS_WEIGHT
+        margin_bonus = float(np.sum(margin_bonus_pp))
+        profit = float(week_revenue - total) + margin_bonus
         reward = profit * REWARD_SCALE
+
+        # Per-product reward breakdown (profit share + margin bonus, scaled
+        # identically to `reward`) — sums to `reward`. This is the contract
+        # the tabular agents' attribution fix consumes instead of splitting
+        # the scalar reward evenly across products.
+        profit_pp = revenue_pp - procurement_cost_pp - storage_cost_pp - shortage_cost_pp + margin_bonus_pp
+        per_product_reward = (profit_pp * REWARD_SCALE).astype(np.float32)
 
         # build info
         retail_m2_used = np.sum(self.inventory * RETAIL_FOOTPRINT_M2)
@@ -156,6 +203,9 @@ class WeeklyRetailEnv:
             "inventory_footprint": (self.inventory * RETAIL_FOOTPRINT_M2).tolist(),
             "order_clipped_by_max_order": order_clipped_by_max_order,
             "order_clipped_by_footprint": order_clipped_by_footprint,
+            "margin_bonus": margin_bonus,
+            "per_product_reward": per_product_reward,
+            "stockout_units_pp": shortage_units_pp.astype(np.float32),
         }
 
         # state for next decision
