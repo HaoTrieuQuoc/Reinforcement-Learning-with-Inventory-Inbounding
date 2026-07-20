@@ -157,6 +157,7 @@
       .demand-grid .field:last-child { grid-column: 1 / -1; }
 
       #holidayScale { padding: 0; accent-color: var(--accent); }
+      #holidayScaleExample { margin: 6px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
       #applyConfig {
         width: 100%;
         height: 42px;
@@ -508,8 +509,9 @@
           <div class="field"><label for="demand4">AirPods</label><input id="demand4" type="number" min="1" max="200" value="10" /></div>
         </div>
         <div class="field">
-          <label for="holidayScale"><span>Cường độ ngày lễ</span><strong id="holidayScaleValue">1,0×</strong></label>
+          <label for="holidayScale"><span>Cường độ ngày lễ (áp dụng cho cả 7 ngày lễ)</span><strong id="holidayScaleValue">1,0×</strong></label>
           <input id="holidayScale" type="range" min="0.5" max="5" step="0.1" value="1" />
+          <p id="holidayScaleExample" class="field-hint"></p>
         </div>
         <button id="applyConfig">Áp dụng và chạy mô phỏng</button>
         <p id="configHint">SAC sử dụng checkpoint hiện tại. Q-learning và SARSA sẽ huấn luyện lại theo kịch bản mới.</p>

@@ -35,6 +35,7 @@ const applyConfigEl = document.querySelector('#applyConfig')
 const configHintEl = document.querySelector('#configHint')
 const holidayScaleEl = document.querySelector('#holidayScale')
 const holidayScaleValueEl = document.querySelector('#holidayScaleValue')
+const holidayScaleExampleEl = document.querySelector('#holidayScaleExample')
 const demandInputs = Array.from({ length: 5 }, (_, index) => document.querySelector(`#demand${index}`))
 const playPauseEl = document.querySelector('#playPause')
 const speedEl = document.querySelector('#speed')
@@ -449,9 +450,24 @@ function connect(algo, scenario) {
   activeSocket = socket
 }
 
-holidayScaleEl.addEventListener('input', () => {
-  holidayScaleValueEl.textContent = `${Number(holidayScaleEl.value).toLocaleString('vi-VN')}×`
-})
+// Reference peak used only for the on-slider example text: iPhone's biggest
+// configured spike (Tet Nguyen Dan) from config.BUSINESS_CONFIG["holidays"][20].
+// peak_per_product[0]. iPhone's peak varies by holiday (1.3x-3.5x); this picks
+// the largest so the example reads as "worst case". See also
+// dashboard/backend/rollout.py's build_holidays(), which applies the same
+// formula server-side for the actual simulation.
+const HOLIDAY_EXAMPLE_BASE_PEAK = 3.5
+
+function renderHolidayScale() {
+  const scale = Number(holidayScaleEl.value)
+  holidayScaleValueEl.textContent = `${scale.toLocaleString('vi-VN')}×`
+  const scaledPeak = 1 + (HOLIDAY_EXAMPLE_BASE_PEAK - 1) * scale
+  holidayScaleExampleEl.textContent =
+    `Ví dụ: iPhone dịp lễ x${HOLIDAY_EXAMPLE_BASE_PEAK.toLocaleString('vi-VN')} → x${scaledPeak.toLocaleString('vi-VN', { maximumFractionDigits: 1 })} nhu cầu so với ngày thường`
+}
+
+holidayScaleEl.addEventListener('input', renderHolidayScale)
+renderHolidayScale()
 
 applyConfigEl.addEventListener('click', () => {
   try {
