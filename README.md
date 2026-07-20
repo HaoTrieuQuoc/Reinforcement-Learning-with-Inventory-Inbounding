@@ -40,8 +40,7 @@ agent/                 Các agent Q-learning, SARSA và SAC
 env/                   Môi trường kho, nhu cầu và ràng buộc vận hành
 dashboard/backend/     API FastAPI và dữ liệu mô phỏng
 dashboard/frontend/    Dashboard kho 3D
-ui/app.py              Dashboard phân tích bằng Streamlit
-outputs/actor.pth       Checkpoint SAC dùng cho bản demo
+outputs/actor_service.pth Checkpoint SAC dùng cho bản demo
 tests/                  Kiểm thử môi trường và logic ứng dụng
 config.py               Tham số sản phẩm, chi phí và sức chứa
 Makefile                Các lệnh chạy Dashboard 3D
@@ -100,18 +99,6 @@ npm install
 npx vite --port 5175
 ```
 
-## Chạy Dashboard Streamlit
-
-Streamlit là giao diện phân tích bổ sung, tập trung vào bảng và biểu đồ so sánh:
-
-```bash
-streamlit run ui/app.py
-```
-
-Mở địa chỉ Streamlit hiển thị trong terminal, thường là
-`http://localhost:8501`. Chọn các tham số ở thanh bên rồi nhấn **Chạy mô phỏng
-năm** để tạo kết quả 52 tuần.
-
 ## Kiểm thử
 
 Kiểm thử riêng phần Dashboard 3D:
@@ -129,7 +116,7 @@ python -m pytest -q
 
 ## Dữ liệu và checkpoint
 
-`outputs/actor.pth` là checkpoint SAC dành cho trạng thái 26 chiều và hành động
+`outputs/actor_service.pth` là checkpoint SAC dành cho trạng thái 26 chiều và hành động
 5 chiều của môi trường bán lẻ theo tuần. Backend kiểm tra kích thước checkpoint
 trước khi chạy để tránh nạp nhầm mô hình từ một cấu hình thí nghiệm khác.
 
@@ -152,5 +139,5 @@ python pipeline.py --eval
 ```
 
 Pipeline và Dashboard dùng cùng kích thước trạng thái 26, hành động 5 và cùng
-đường dẫn `outputs/actor.pth`, vì vậy checkpoint mới có thể được nạp trực tiếp
-vào cả Dashboard 3D và Streamlit.
+đường dẫn `outputs/actor_service.pth`, vì vậy checkpoint mới có thể được nạp
+trực tiếp vào Dashboard 3D.

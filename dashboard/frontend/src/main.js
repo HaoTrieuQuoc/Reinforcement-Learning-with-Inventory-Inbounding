@@ -7,6 +7,9 @@ import { connectSimulation } from './socket.js'
 import { Playback } from './playback.js'
 import { drawChart } from './chart.js'
 import { AnalysisDashboard } from './analysis.js'
+import { getLiveProductSnapshot } from './liveSnapshot.js'
+import { escapeHtml } from './detailData.js'
+import { getServiceStatus } from './serviceStatus.js'
 
 const BACKEND_PORT = import.meta.env.VITE_BACKEND_PORT || '8010'
 const WS_PROTOCOL = window.location.protocol === 'https:' ? 'wss' : 'ws'
@@ -18,6 +21,12 @@ const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || `${HTTP_PROTOCOL}://${WS_HOST}:${BACKEND_PORT}`
 const DEFAULT_ALGO = 'sac'
 const RECONNECT_DELAY_MS = 1000
+const DEFAULT_SERVICE_TARGETS = {
+  target_fill_rate: 0.97,
+  warning_fill_rate: 0.93,
+  target_max_end_inventory_days: 2.0,
+  weekly_stockout_target_units: 30,
+}
 
 const RACK_WIDTH = 10.8
 const RACK_HEIGHT = 5.1
@@ -176,6 +185,7 @@ let retailFootprintM2 = []
 let retailStoreAreaM2 = 25
 let totalWeeks = 52
 let holidays = []
+let serviceTargets = { ...DEFAULT_SERVICE_TARGETS }
 let activeSocket = null
 let reconnectTimer = null
 let rackBays = []
@@ -257,12 +267,13 @@ function buildProductBays(labels) {
 
 function setRackInventory(record) {
   rackBays.forEach((bay, productIndex) => {
-    const occupied = record.inventory_footprint[productIndex]
+    const snapshot = getLiveProductSnapshot(record, productIndex)
+    const occupied = snapshot.footprintM2
     const allocated = Math.max(allocatedM2[productIndex], 0.01)
     const ratio = occupied / allocated
     const desiredCount = Math.min(
       MAX_VISUAL_BOXES,
-      Math.max(0, Math.round(ratio * (MAX_VISUAL_BOXES * 0.72))),
+      Math.max(0, Math.round(ratio * MAX_VISUAL_BOXES)),
     )
 
     bay.boxes.forEach((box, index) => {
@@ -278,8 +289,8 @@ function setRackInventory(record) {
     })
 
     bay.visualCount = desiredCount
-    const units = Math.round(record.inventory_after[productIndex])
-    const order = Math.round(record.order_qty[productIndex])
+    const units = Math.round(snapshot.units)
+    const order = Math.round(snapshot.orderQty)
     bay.detailLabel.element.textContent = `Nhập +${order}  ·  Tồn ${units}  ·  ${occupied.toFixed(1)} m²`
   })
 }
@@ -307,7 +318,7 @@ function renderLegend(labels) {
   legendEl.innerHTML = labels
     .map((label, index) => {
       const color = `#${toHexColor(PRODUCT_COLORS[index])}`
-      return `<div class="legend-row"><span class="legend-name"><span class="swatch" style="background:${color};color:${color}"></span>${label}</span><span>Khoang ${index + 1}</span></div>`
+      return `<div class="legend-row"><span class="legend-name"><span class="swatch" style="background:${color};color:${color}"></span>${escapeHtml(label)}</span><span>Khoang ${index + 1}</span></div>`
     })
     .join('')
 }
@@ -418,12 +429,13 @@ function connect(algo, scenario) {
       retailStoreAreaM2 = metadata.retail_store_area_m2
       productLabels = metadata.product_labels
       holidays = metadata.holidays ?? []
+      serviceTargets = { ...DEFAULT_SERVICE_TARGETS, ...(metadata.service ?? {}) }
 
       if (rackBays.length === 0) buildProductBays(productLabels)
       renderLegend(productLabels)
       if (algoSelectEl.options.length === 0) {
         algoSelectEl.innerHTML = metadata.algorithms
-          .map((item) => `<option value="${item.key}">${item.label}</option>`)
+          .map((item) => `<option value="${escapeHtml(item.key)}">${escapeHtml(item.label)}</option>`)
           .join('')
       }
       algoSelectEl.value = metadata.algo
@@ -551,10 +563,11 @@ renderer.domElement.addEventListener('mousemove', (event) => {
     return
   }
   const index = hit.object.userData.productIndex
-  const units = Math.round(lastRecordForTooltip.inventory_after[index])
-  const occupied = lastRecordForTooltip.inventory_footprint[index]
+  const snapshot = getLiveProductSnapshot(lastRecordForTooltip, index)
+  const units = Math.round(snapshot.units)
+  const occupied = snapshot.footprintM2
   const allocated = allocatedM2[index]
-  tooltipEl.innerHTML = `<strong>${productLabels[index]}</strong><br>Tồn kho: ${units} sản phẩm<br>Diện tích: ${occupied.toFixed(1)} / ${allocated.toFixed(1)} m²`
+  tooltipEl.innerHTML = `<strong>${escapeHtml(productLabels[index])}</strong><br>Nhập đầu tuần: ${Math.round(snapshot.initialOrderQty)} sản phẩm<br>Nhập giữa tuần: ${Math.round(snapshot.midweekOrderQty)} sản phẩm<br>Tồn sau nhập đầu tuần: ${units} sản phẩm<br>Tồn sau nhập giữa tuần: ${Math.round(snapshot.midweekUnits)} sản phẩm<br>Diện tích đầu/giữa tuần: ${occupied.toFixed(1)} / ${snapshot.midweekFootprintM2.toFixed(1)} m²`
   tooltipEl.style.display = 'block'
   tooltipEl.style.left = `${event.clientX + 14}px`
   tooltipEl.style.top = `${event.clientY + 14}px`
@@ -565,10 +578,15 @@ function renderProductPanel(record) {
   productPanelEl.innerHTML = productLabels
     .map((label, index) => {
       const color = `#${toHexColor(PRODUCT_COLORS[index])}`
-      const order = Math.round(record.order_qty[index])
-      const inventory = Math.round(record.inventory_after[index])
-      const area = record.inventory_footprint[index].toFixed(1)
-      return `<div class="row"><span class="legend-name"><span class="swatch" style="background:${color};color:${color}"></span>${label}</span><span>+${order} · ${inventory} sp · ${area} m²</span></div>`
+      const snapshot = getLiveProductSnapshot(record, index)
+      const order = Math.round(snapshot.orderQty)
+      const initialOrder = Math.round(snapshot.initialOrderQty)
+      const midweekOrder = Math.round(snapshot.midweekOrderQty)
+      const inventory = Math.round(snapshot.units)
+      const area = snapshot.footprintM2.toFixed(1)
+      const fillRate = Number(record.fill_rate_pp?.[index] ?? 0) * 100
+      const inventoryDays = Number(record.inventory_days_pp?.[index] ?? 0)
+      return `<div class="row"><span class="legend-name"><span class="swatch" style="background:${color};color:${color}"></span>${escapeHtml(label)}</span><span>+${initialOrder} đầu tuần +${midweekOrder} giữa tuần = ${order} · ${inventory} sp sau đợt đầu · ${area} m² · ${fillRate.toFixed(1)}% đáp ứng · ${inventoryDays.toFixed(1)} ngày tồn</span></div>`
     })
     .join('')
 }
@@ -579,13 +597,15 @@ function currentHoliday(week) {
 }
 
 function updateStatus(record) {
-  const overCapacity = record.retail_m2_after_order >= record.retail_m2_capacity * 0.98
-  if (record.stockout_units > 0) {
-    setStatus(`Tuần ${record.week}: thiếu ${record.stockout_units} sản phẩm — nhu cầu vượt tồn kho`, 'danger')
+  const peakM2 = record.retail_m2_peak_after_replenishment ?? record.retail_m2_after_order
+  const overCapacity = peakM2 >= record.retail_m2_capacity * 0.98
+  const service = getServiceStatus(record, serviceTargets)
+  if (service.tone !== 'ok') {
+    setStatus(`Tuần ${record.week}: ${service.message}`, service.tone)
   } else if (overCapacity) {
     setStatus(`Tuần ${record.week}: diện tích kho gần đầy, agent phải giới hạn đơn nhập`, 'warning')
   } else {
-    setStatus(`Tuần ${record.week}: vận hành ổn định trong giới hạn ${retailStoreAreaM2.toFixed(0)} m²`, 'ok')
+    setStatus(`Tuần ${record.week}: ${service.message}; kho cố định ${retailStoreAreaM2.toFixed(0)} m²`, 'ok')
   }
 }
 
@@ -597,7 +617,8 @@ function updateCurrentWeek(record, index) {
   weeklyCostEl.textContent = formatVnd(record.total_cost)
   cumulativeCostEl.textContent = formatVnd(record.cumulative_cost)
   stockoutEl.textContent = record.stockout_units > 0 ? `${record.stockout_units} sản phẩm` : 'Không'
-  storeUsageEl.textContent = `${record.retail_m2_after_order.toFixed(1)} / ${record.retail_m2_capacity.toFixed(1)} m² · ${record.retail_m2_pct.toFixed(0)}%`
+  const midweekM2 = record.retail_m2_after_midweek_order ?? record.retail_m2_after_order
+  storeUsageEl.textContent = `Đầu ${record.retail_m2_after_order.toFixed(1)} · giữa ${midweekM2.toFixed(1)} / ${record.retail_m2_capacity.toFixed(1)} m²`
   procurementEl.textContent = formatVnd(record.procurement)
   storageEl.textContent = formatVnd(record.storage)
   shortageEl.textContent = formatVnd(record.shortage)

@@ -403,6 +403,7 @@
         border-radius: 14px;
         background: rgba(7, 17, 31, 0.62);
       }
+      #analysisCanvas.cost-structure-chart { height: 660px; }
       #analysisCanvas[hidden], #analysisTable[hidden], #analysisScenario[hidden] { display: none; }
       .analysis-table-toolbar {
         display: flex;
@@ -434,6 +435,18 @@
         color: #cfdaea;
         text-align: right;
       }
+      .analysis-table-scroll thead tr:nth-child(2) th { top: 29px; }
+      .analysis-table-scroll caption {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
       .analysis-table-scroll th:first-child, .analysis-table-scroll td:first-child { text-align: left; }
       .analysis-table-scroll td { padding: 9px 10px; border-top: 1px solid rgba(148, 163, 184, 0.1); color: #aebdd0; text-align: right; }
       .analysis-table-scroll tr:hover td { background: rgba(91, 141, 239, 0.06); }
@@ -443,6 +456,17 @@
       .scenario-demand span { color: var(--muted); font-size: 10px; }
       .scenario-demand strong { margin-top: 6px; font-size: 13px; }
       .scenario-table { max-height: 360px; }
+      .analysis-note {
+        margin: 12px 0;
+        padding: 11px 13px;
+        border: 1px solid rgba(91, 141, 239, 0.28);
+        border-radius: 10px;
+        background: var(--accent-soft);
+        color: #b9c8da;
+        font-size: 11px;
+        line-height: 1.6;
+      }
+      .analysis-note strong { color: #e4edff; }
 
       @media (max-width: 1100px) {
         #configPanel { width: 260px; }
@@ -529,7 +553,7 @@
         <p class="section-caption">Dữ liệu trên kệ, thẻ chỉ số và biểu đồ luôn dùng chung một tuần mô phỏng.</p>
       </div>
       <div class="kpi-grid">
-        <div class="kpi"><span>Chi phí tuần</span><strong id="weeklyCost">--</strong></div>
+        <div class="kpi"><span>Chi phí / tuần</span><strong id="weeklyCost">--</strong></div>
         <div class="kpi"><span>Thiếu hàng</span><strong id="stockout">--</strong></div>
         <div class="kpi wide"><span>Diện tích sau nhập</span><strong id="storeUsage">--</strong></div>
         <div class="kpi"><span>Doanh thu lũy kế</span><strong id="revenue">--</strong></div>
@@ -538,10 +562,10 @@
 
       <div class="section-card">
         <h3 class="section-title">Cơ cấu chi phí</h3>
-        <div class="cost-row"><span>Nhập hàng</span><strong id="procurement">--</strong></div>
-        <div class="cost-row"><span>Lưu kho</span><strong id="storage">--</strong></div>
-        <div class="cost-row"><span>Thiếu hàng</span><strong id="shortage">--</strong></div>
-        <div class="cost-row"><span>Tổng lũy kế</span><strong id="cumulativeCost">--</strong></div>
+        <div class="cost-row"><span>Nhập hàng / tuần</span><strong id="procurement">--</strong></div>
+        <div class="cost-row"><span>Lưu kho / tuần</span><strong id="storage">--</strong></div>
+        <div class="cost-row"><span>Thiếu hàng / tuần</span><strong id="shortage">--</strong></div>
+        <div class="cost-row"><span>Tổng chi phí lũy kế</span><strong id="cumulativeCost">--</strong></div>
       </div>
 
       <div class="section-card">
@@ -596,6 +620,7 @@
           <button class="analysis-tab" data-view="monthly">Theo tháng</button>
           <button class="analysis-tab" data-view="details">Chi tiết 52 tuần</button>
           <button class="analysis-tab" data-view="scenario">Kịch bản nhu cầu</button>
+          <button class="analysis-tab" data-view="assumptions">Giả định kinh tế</button>
         </nav>
         <main class="analysis-content">
           <div id="analysisLoading">

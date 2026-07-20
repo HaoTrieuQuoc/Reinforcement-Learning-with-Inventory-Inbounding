@@ -1,7 +1,7 @@
 """FastAPI backend for the 3D dashboard.
 
-Standalone: does not import from or modify ui/app.py, pipeline.py, env/,
-agent/, or config.py's dashboard-specific values. Preloads SAC so the
+Standalone: does not import from or modify pipeline.py. It reuses env/, agent/
+and config.py as the simulation source of truth. Preloads SAC so the
 preferred 3D view starts quickly, then computes the other algorithms once
 on first use and streams the cached result over WebSocket.
 """
@@ -68,7 +68,8 @@ async def _get_cached_rollout(
     global _allocated_m2
     if _allocated_m2 is None:
         _allocated_m2 = rollout.compute_allocated_m2().tolist()
-    cache_key = (algo, demand, holiday_scale)
+    economics = rollout.runtime_economics()
+    cache_key = (algo, demand, holiday_scale, rollout.economics_cache_key(economics))
     if cache_key not in _records_cache:
         # Q-learning and SARSA both seed NumPy's process-global RNG. Keep
         # their first computations serialized so two simultaneous browser
@@ -81,8 +82,19 @@ async def _get_cached_rollout(
                     rollout.DEFAULT_SEED,
                     demand,
                     holiday_scale,
+                    economics,
                 )
-    return _records_cache[cache_key], _allocated_m2
+    economics_env = rollout._make_env(
+        rollout.DEFAULT_SEED,
+        demand=demand,
+        holiday_scale=holiday_scale,
+        economics=economics,
+    )
+    return (
+        _records_cache[cache_key],
+        _allocated_m2,
+        rollout.build_economics_metadata(economics_env),
+    )
 
 
 @app.on_event("startup")
@@ -92,7 +104,7 @@ async def _startup_load_rollout():
     # the WebSocket endpoint remained unavailable for tens of seconds.
     global _allocated_m2
     _allocated_m2 = rollout.compute_allocated_m2().tolist()
-    _records_cache[("sac", None, 1.0)] = await asyncio.to_thread(rollout.run_rollout, "sac")
+    await _get_cached_rollout("sac")
 
 
 @app.get("/api/comparison")
@@ -100,7 +112,7 @@ async def comparison(
     demand: str | None = Query(default=None),
     holiday_scale: float = Query(default=1.0, ge=0.5, le=5.0),
 ):
-    """Return all Streamlit-equivalent comparison data on explicit request."""
+    """Return all four-policy comparison data on explicit request."""
     try:
         demand_values = _parse_demand(demand)
     except ValueError as exc:
@@ -109,7 +121,7 @@ async def comparison(
     results = {}
     for algorithm in rollout.ALGORITHMS:
         key = algorithm["key"]
-        records, _ = await _get_cached_rollout(key, demand_values, holiday_scale)
+        records, _, economics = await _get_cached_rollout(key, demand_values, holiday_scale)
         totals = {
             field: sum(float(record[field]) for record in records)
             for field in ("total_cost", "procurement", "storage", "shortage", "revenue")
@@ -126,6 +138,9 @@ async def comparison(
     return {
         "algorithms": rollout.ALGORITHMS,
         "product_labels": rollout.PRODUCT_LABELS,
+        "periods": rollout.build_periods_metadata(),
+        "service": rollout.build_service_metadata(),
+        "economics": economics,
         "scenario": {
             "normal_daily_demand": list(demand_values) if demand_values else list(
                 map(float, rollout.config.BUSINESS_CONFIG["normal_daily_demand"])
@@ -163,7 +178,9 @@ async def stream_simulation(
         await websocket.close(code=1008)
         return
 
-    records, allocated_m2 = await _get_cached_rollout(algo, demand_values, holiday_scale)
+    records, allocated_m2, economics = await _get_cached_rollout(
+        algo, demand_values, holiday_scale
+    )
     await websocket.accept()
 
     start_index = 0
@@ -183,6 +200,9 @@ async def stream_simulation(
         "retail_footprint_m2": rollout.RETAIL_FOOTPRINT_M2.tolist(),
         "retail_store_area_m2": float(rollout.RETAIL_STORE_AREA_M2),
         "holidays": rollout.HOLIDAYS,
+        "periods": rollout.build_periods_metadata(),
+        "service": rollout.build_service_metadata(),
+        "economics": economics,
         "scenario": {
             "normal_daily_demand": list(demand_values) if demand_values else list(
                 map(float, rollout.config.BUSINESS_CONFIG["normal_daily_demand"])

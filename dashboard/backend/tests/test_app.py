@@ -47,6 +47,10 @@ def test_websocket_sends_metadata_frame_before_week_records(client):
 
         assert len(metadata["product_labels"]) == config.NUM_PRODUCTS
         assert len(metadata["allocated_m2"]) == config.NUM_PRODUCTS
+        assert metadata["periods"] == rollout.build_periods_metadata()
+        assert metadata["service"] == rollout.build_service_metadata()
+        assert metadata["economics"]["schema_version"] == 1
+        assert len(metadata["economics"]["products"]) == config.NUM_PRODUCTS
 
         assert {a["key"] for a in metadata["algorithms"]} == set(rollout.ALGORITHM_KEYS)
 
@@ -120,6 +124,38 @@ def test_websocket_applies_manual_demand_scenario(client):
         assert ws.receive_json()["week"] == 1
 
 
+def test_websocket_nondefault_economics_metadata_matches_record_costs(client, monkeypatch):
+    effective = {
+        "shortage_penalty_rate": 0.05,
+        "annual_carrying_rate": 0.12,
+        "margin_bonus_weight": 0.0148,
+    }
+    monkeypatch.setattr(rollout, "RUNTIME_ECONOMICS", effective)
+    app_module._records_cache.clear()
+    try:
+        with client.websocket_connect(
+            "/ws/simulation?algo=random&interval_ms=0&demand=20,15,8,15,30"
+        ) as ws:
+            metadata = ws.receive_json()
+            assert metadata["economics"]["effective_rates"] == pytest.approx(effective)
+            shortage_record = None
+            for _ in range(rollout.NUM_WEEKS):
+                record = ws.receive_json()
+                if record["stockout_units"] > 0:
+                    shortage_record = record
+                    break
+            assert shortage_record is not None
+            expected = sum(
+                units * cost * effective["shortage_penalty_rate"]
+                for units, cost in zip(
+                    shortage_record["stockout_units_pp"], config.PURCHASE_COST
+                )
+            )
+            assert shortage_record["shortage"] == pytest.approx(expected, rel=1e-6)
+    finally:
+        app_module._records_cache.clear()
+
+
 @pytest.mark.parametrize(
     "query",
     [
@@ -134,11 +170,16 @@ def test_websocket_rejects_invalid_manual_demand(client, query):
             pass
 
 
-def test_comparison_endpoint_returns_streamlit_equivalent_sections(client):
+def test_comparison_endpoint_returns_all_analysis_sections(client):
     response = client.get("/api/comparison")
     assert response.status_code == 200
     payload = response.json()
     assert set(payload["results"]) == set(rollout.ALGORITHM_KEYS)
+    assert payload["periods"] == rollout.build_periods_metadata()
+    assert payload["economics"]["schema_version"] == 1
+    assert payload["economics"]["effective_rates"]["shortage_penalty_rate"] == pytest.approx(
+        config.SHORTAGE_PENALTY_RATE
+    )
     assert len(payload["scenario"]["holidays"]) > 0
     for result in payload["results"].values():
         assert len(result["records"]) == rollout.NUM_WEEKS

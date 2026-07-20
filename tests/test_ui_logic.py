@@ -16,7 +16,7 @@ from env.weekly_retail_env import (
 )
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ACTOR_PATH = os.path.join(REPO_ROOT, "outputs", "actor.pth")
+ACTOR_PATH = os.path.join(REPO_ROOT, "outputs", "actor_service.pth")
 
 
 def _allocated_m2():
@@ -31,7 +31,13 @@ def _allocated_m2():
 
 def _load_agent(env):
     state_dim = len(env.reset())
-    agent = SACAlphaLR(state_dim, config.NUM_PRODUCTS, config.MAX_ORDER, "cpu")
+    agent = SACAlphaLR(
+        state_dim,
+        config.NUM_PRODUCTS,
+        config.MAX_ORDER,
+        "cpu",
+        service_projection=True,
+    )
     agent.actor.load_state_dict(torch.load(ACTOR_PATH, map_location="cpu"))
     agent.actor.eval()
     return agent

@@ -15,7 +15,9 @@ dashboard/frontend/dist/
 
 # Ghi chú làm việc và kế hoạch nội bộ
 *_GUIDE.md
+docs/
 plans/
+prompts/
 _check_*.py
 
 # Bản thảo và tài liệu tham khảo không thuộc bản nộp mã nguồn
@@ -35,3 +37,4 @@ paper_v1.md
 # Chỉ checkpoint dùng bởi bản demo cuối được đưa lên kho mã nguồn
 outputs/*
 !outputs/actor.pth
+!outputs/actor_service.pth

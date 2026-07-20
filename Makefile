@@ -1,8 +1,7 @@
-.PHONY: dashboard dashboard-install dashboard-backend dashboard-frontend dashboard-stop dashboard-test streamlit
+.PHONY: dashboard dashboard-install dashboard-backend dashboard-frontend dashboard-stop dashboard-test
 
 BACKEND_PORT ?= 8010
 FRONTEND_PORT ?= 5175
-STREAMLIT_PORT ?= 8501
 
 # Installs backend (pip) and frontend (npm) dependencies for the 3D dashboard.
 dashboard-install:
@@ -33,7 +32,3 @@ dashboard-stop:
 
 dashboard-test:
 	python -m pytest dashboard/backend/tests -q
-
-# Runs the Streamlit UI (ui/app.py) in the foreground.
-streamlit:
-	python -m streamlit run ui/app.py --server.port $(STREAMLIT_PORT)

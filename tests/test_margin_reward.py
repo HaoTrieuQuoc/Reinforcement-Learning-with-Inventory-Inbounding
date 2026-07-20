@@ -42,10 +42,18 @@ def test_margin_bonus_zero_when_nothing_sells():
 
 
 def test_margin_bonus_positive_when_products_sell():
-    env = WeeklyRetailEnv(HolidayDemandGenerator(seed=0))
+    env = WeeklyRetailEnv(
+        HolidayDemandGenerator(seed=0), margin_bonus_weight=0.0296
+    )
     env.reset()
     _, _, _, info = env.step(np.array([10, 10, 5, 10, 20], dtype=np.float32))
     assert info["margin_bonus"] > 0
+
+
+def test_margin_bonus_is_disabled_by_default_for_service_policy():
+    env = WeeklyRetailEnv(HolidayDemandGenerator(seed=0))
+    _, _, _, info = env.step(np.array([10, 10, 5, 10, 20], dtype=np.float32))
+    assert info["margin_bonus"] == pytest.approx(0.0)
 
 
 def test_per_product_reward_shape_and_sums_to_scalar_reward():

@@ -76,7 +76,13 @@ TRANSPORT_COST = np.array([
     10000
 ], dtype=np.float32)
 
-# Cost (VND) charged per unit of unmet retail demand per day. Originally a
+# Cost (VND) charged per unit of unmet retail demand. WeeklyRetailEnv also
+# loses the corresponding sale revenue, so this is an additional service-level
+# surcharge rather than a second copy of the product's full value. Keep the
+# rate separate from the derived vector so experiments can report the effective
+# economics without reverse-engineering it.
+#
+# Originally a
 # flat few hundred thousand VND/unit — roughly 1/250th of PURCHASE_COST
 # (below, ~10-35M VND/unit). That ratio made "run the warehouse to zero
 # and never reorder" the agent's rational optimum: eating the shortage
@@ -91,7 +97,66 @@ TRANSPORT_COST = np.array([
 # unit/day makes ~10 days of shortage cost as much as one restock,
 # forcing the agent to reorder promptly instead of coasting on the
 # penalty. Re-verify against a full rollout after retraining.
-SHORTAGE_PENALTY = PURCHASE_COST * 0.10
+SHORTAGE_PENALTY_RATE = 0.10
+SHORTAGE_PENALTY = (PURCHASE_COST * SHORTAGE_PENALTY_RATE).astype(np.float32)
+
+# Annual inventory carrying-cost estimate for the weekly retail model. It
+# includes capital tied up, space, handling, insurance, shrinkage, and
+# obsolescence — not rent alone. A 20% lower-bound estimate is used from the
+# commonly cited 20-30% annual carrying-cost range. Vietnam ready-built
+# warehouse rents (~US$4.6-5.5/m²/month in 2025) are only a local sanity check;
+# this is explicitly a model assumption, not a store lease or supplier invoice.
+# Sources and observation periods are exposed by the dashboard economics
+# metadata (plans/inventory-economics-observability/spec.md).
+INVENTORY_CARRYING_RATE_ANNUAL = 0.20
+RETAIL_STORAGE_COST_DAY = (
+    PURCHASE_COST * INVENTORY_CARRYING_RATE_ANNUAL / 365.0
+).astype(np.float32)
+
+# Operating targets used by diagnostics, dashboard status and the explicit
+# reward-shaping terms below. They do not change accounting profit or the fixed
+# 25 m² hard constraint.
+TARGET_FILL_RATE = 0.97
+WARNING_FILL_RATE = 0.93
+TARGET_MAX_END_INVENTORY_DAYS = 2.0
+
+# Fixed-area retail replenishment schedule. The store still has exactly 25 m²;
+# it receives the same policy decision at the start of the week and again after
+# three selling days, reusing space freed by sales instead of increasing area.
+# Keeping one 5-D action per decision preserves the SAC/Q-table architecture:
+# each action component now means "units per scheduled delivery".
+RETAIL_REPLENISHMENT_DAYS = (0, 3)
+
+# Service-level reward shaping. The first 30 unmet units in a week retain only
+# the ordinary economic shortage surcharge. Above that operational tolerance,
+# an additional quadratic penalty targets tail weeks without pretending it is
+# an accounting cost. At excess == target, the extra penalty equals `target`
+# units charged at SERVICE_EXCESS_PENALTY_RATE × mean purchase cost; this gives
+# the parameter a reproducible scale rather than an arbitrary raw VND weight.
+WEEKLY_STOCKOUT_TARGET_UNITS = 30
+SERVICE_EXCESS_PENALTY_RATE = 0.10
+
+# Per-SKU companion to the aggregate 30-unit tail target. Without it, a policy
+# can keep aggregate shortage acceptable by serving high-volume SKUs while one
+# low-volume SKU collapses (observed MacBook fill 79.4%). Only shortage beyond
+# the 93% warning fill-rate is shaped, with the same reproducible rate scale.
+SERVICE_FILL_GAP_PENALTY_RATE = 0.10
+
+# End-inventory balance term. It uses half the per-SKU service-gap rate so an
+# equally normalized shortage remains twice as undesirable as excess stock,
+# while still discouraging the SAC policy from buying its way to service by
+# carrying more than TARGET_MAX_END_INVENTORY_DAYS at every week end.
+INVENTORY_EXCESS_PENALTY_RATE = SERVICE_FILL_GAP_PENALTY_RATE * 0.5
+
+# Residual SAC safety prior, calibrated from the fixed-area service frontier.
+# Coverage 1.2 was the least-inventory candidate that passed aggregate/per-SKU
+# service targets (97.45% fill, 1.40 ending inventory days across five seeds).
+# After the Actor was frozen, a sweep on five fresh validation seeds selected
+# 10% Actor control: it was the highest-profit candidate satisfying fill,
+# per-SKU service, <=30 mean weekly shortage and <=2 ending-inventory-day gates.
+# Full evidence is stored in outputs/service_residual_weight_ablation.json.
+SERVICE_COVERAGE_FACTOR = 1.20
+SAC_RESIDUAL_POLICY_WEIGHT = 0.10
 
 # Selling price as a multiplier of PURCHASE_COST (a 25% retail markup, typical
 # for consumer electronics distribution). Every step() previously debited
