@@ -1,64 +1,70 @@
-# Tối ưu nhập hàng bằng học tăng cường
+# Reinforcement Learning for Inventory Replenishment
+![06-residual-sac-retail-replenishment](images/06-residual-sac-retail-replenishment.png)
+This project simulates weekly replenishment decisions for five product categories:
+iPhone, iPad, MacBook, Apple Watch, and AirPods. Its objective is to select
+appropriate order quantities based on current inventory, demand forecasts, and
+peak-demand periods in order to reduce operating costs, limit stockouts, and use
+warehouse space efficiently.
 
-Dự án mô phỏng quyết định nhập hàng theo tuần cho năm nhóm sản phẩm: iPhone,
-iPad, MacBook, Apple Watch và AirPods. Mục tiêu là lựa chọn lượng nhập phù hợp
-với tồn kho, dự báo nhu cầu và các đợt cao điểm để giảm tổng chi phí vận hành,
-hạn chế thiếu hàng và sử dụng diện tích kho hiệu quả.
+> Final report: [REL-REPORT-FINAL.pdf](REL-REPORT-FINAL.pdf)
 
-> Báo cáo nộp cuối kỳ: [REL-REPORT-FINAL.pdf](REL-REPORT-FINAL.pdf)
+## Problem
 
-## Bài toán
+Each episode simulates 52 weeks. At the beginning of every week, the agent
+observes the inventory state and chooses five replenishment quantities, one for
+each product category.
 
-Mỗi episode mô phỏng 52 tuần. Tại mỗi tuần, agent quan sát trạng thái kho và
-đưa ra năm lượng nhập hàng, tương ứng với năm sản phẩm.
+- **State:** inventory levels, demand forecasts, time and holiday signals, and
+  normalized operating information.
+- **Action:** the replenishment quantity for each product, constrained by its
+  order limit.
+- **Costs:** procurement, holding, and shortage costs.
+- **Revenue:** calculated from the quantity actually sold.
+- **Objective:** learn a policy that balances cost, profit, service level, and
+  warehouse capacity.
 
-- **Trạng thái:** tồn kho, dự báo nhu cầu, tín hiệu thời gian/ngày lễ và các
-  thông tin vận hành đã được chuẩn hóa.
-- **Hành động:** lượng nhập của từng sản phẩm, bị chặn bởi giới hạn đặt hàng.
-- **Chi phí:** mua hàng, lưu kho và thiếu hàng.
-- **Doanh thu:** được tính từ số lượng bán thực tế.
-- **Mục tiêu:** học chính sách cân bằng giữa chi phí, lợi nhuận, mức phục vụ và
-  sức chứa kho.
+The project compares four policies:
 
-Dự án dùng bốn chính sách để đối chiếu:
-
-| Chính sách | Đặc điểm | Vai trò |
+| Policy | Description | Purpose |
 |---|---|---|
-| Ngẫu nhiên | Chọn lượng nhập ngẫu nhiên | Mốc so sánh cơ sở |
-| Q-learning | Bảng Q, cập nhật off-policy | Mô hình rời rạc dễ giải thích |
-| SARSA | Bảng Q, cập nhật on-policy | Đánh giá chính sách đang thực hiện |
-| SAC-AlphaLR | Actor-Critic cho hành động liên tục | Mô hình chính của bài toán |
+| Random | Selects random order quantities | Provides a basic benchmark |
+| Q-learning | Tabular Q-function with off-policy updates | Offers an interpretable discrete model |
+| SARSA | Tabular Q-function with on-policy updates | Evaluates the policy currently being followed |
+| SAC-AlphaLR | Actor-Critic architecture for continuous actions | Serves as the main model for the problem |
 
-SAC dùng hai mạng Critic để hạn chế đánh giá Q quá cao. Hệ số entropy `alpha`
-được học tự động, nhờ đó agent cân bằng giữa khám phá và khai thác trong quá
-trình huấn luyện.
+SAC uses two Critic networks to reduce Q-value overestimation. The entropy
+coefficient `alpha` is learned automatically, allowing the agent to balance
+exploration and exploitation during training.
 
-## Cấu trúc mã nguồn
+## Repository structure
 
 ```text
-agent/                 Các agent Q-learning, SARSA và SAC
-env/                   Môi trường kho, nhu cầu và ràng buộc vận hành
-dashboard/backend/     API FastAPI và dữ liệu mô phỏng
-dashboard/frontend/    Dashboard kho 3D
-outputs/actor_service.pth Checkpoint SAC dùng cho bản demo
-tests/                  Kiểm thử môi trường và logic ứng dụng
-config.py               Tham số sản phẩm, chi phí và sức chứa
-Makefile                Các lệnh chạy Dashboard 3D
-REL-REPORT-FINAL.pdf    Báo cáo cuối kỳ
+agent/                    Q-learning, SARSA, and SAC agents
+env/                      Inventory environment, demand, and operating constraints
+dashboard/backend/        FastAPI API and simulation data
+dashboard/frontend/       3D warehouse dashboard
+outputs/actor_service.pth SAC checkpoint used by the demo
+tests/                    Environment and application-logic tests
+config.py                 Product, cost, and capacity parameters
+Makefile                  Commands for running the 3D dashboard
+REL-REPORT-FINAL.pdf      Final report
 ```
 
-Trong `agent/`:
+Inside `agent/`:
 
-- `actor.py`: sinh lượng nhập liên tục và ánh xạ về miền hành động hợp lệ.
-- `critic.py`: hai mạng Q độc lập của SAC.
-- `replay_buffer.py`: lưu và lấy mẫu các chuyển tiếp kinh nghiệm.
-- `sac_alphalr.py`: cập nhật Actor, Critic, alpha và mạng Critic mục tiêu.
-- `q_learning.py`: Q-learning với trạng thái tồn kho/dự báo đã rời rạc hóa.
-- `sarsa.py`: SARSA dùng hành động kế tiếp của chính sách hiện tại.
+- `actor.py`: generates continuous replenishment quantities and maps them to
+  the valid action range.
+- `critic.py`: implements SAC's two independent Q-networks.
+- `replay_buffer.py`: stores and samples experience transitions.
+- `sac_alphalr.py`: updates the Actor, Critics, alpha, and target Critic networks.
+- `q_learning.py`: implements Q-learning with discretized inventory and forecast
+  states.
+- `sarsa.py`: implements SARSA using the next action selected by the current
+  policy.
 
-## Cài đặt
+## Installation
 
-Yêu cầu Python 3.10 trở lên và Node.js 18 trở lên.
+Python 3.10 or later and Node.js 18 or later are required.
 
 ```bash
 python -m venv .venv
@@ -67,27 +73,27 @@ pip install -r requirements.txt
 make dashboard-install
 ```
 
-Trên Windows, kích hoạt môi trường bằng `.venv\Scripts\activate` trước khi cài
-thư viện. Lệnh `make` phù hợp với macOS/Linux; các lệnh chạy riêng bên dưới có
-thể dùng trên mọi hệ điều hành.
+On Windows, activate the environment with `.venv\Scripts\activate` before
+installing the dependencies. The `make` commands are intended for macOS and
+Linux; the individual commands below can be used on any operating system.
 
-## Chạy Dashboard 3D
+## Running the 3D dashboard
 
-Đây là giao diện demo chính của dự án:
+The dashboard is the project's main interactive demo:
 
 ```bash
 make dashboard
 ```
 
-Mở `http://localhost:5175`. Dashboard cho phép:
+Open `http://localhost:5175`. The dashboard allows users to:
 
-- quan sát hàng được đưa vào/lấy ra khỏi kệ theo từng tuần;
-- chuyển giữa SAC, Q-learning, SARSA và chính sách ngẫu nhiên;
-- cấu hình nhu cầu thường ngày và hệ số ngày lễ;
-- xem biểu đồ chi phí, doanh thu, lợi nhuận, thiếu hàng và lượng nhập;
-- tạm dừng, tiếp tục, chọn tuần và điều chỉnh tốc độ mô phỏng.
+- observe products moving into and out of storage racks each week;
+- switch between SAC, Q-learning, SARSA, and the random policy;
+- configure normal demand and holiday multipliers;
+- inspect charts for cost, revenue, profit, shortages, and replenishment;
+- pause or resume the simulation, select a week, and adjust playback speed.
 
-Nếu máy không có `make`, chạy hai terminal:
+If `make` is unavailable, run the backend and frontend in two terminals:
 
 ```bash
 python -m uvicorn dashboard.backend.app:app --reload --port 8010
@@ -99,45 +105,48 @@ npm install
 npx vite --port 5175
 ```
 
-## Kiểm thử
+## Testing
 
-Kiểm thử riêng phần Dashboard 3D:
+Run the tests for the 3D dashboard and build the frontend:
 
 ```bash
 make dashboard-test
 cd dashboard/frontend && npm run build
 ```
 
-Kiểm thử toàn bộ mã Python:
+Run the complete Python test suite:
 
 ```bash
 python -m pytest -q
 ```
 
-## Dữ liệu và checkpoint
+## Data and checkpoints
 
-`outputs/actor_service.pth` là checkpoint SAC dành cho trạng thái 26 chiều và hành động
-5 chiều của môi trường bán lẻ theo tuần. Backend kiểm tra kích thước checkpoint
-trước khi chạy để tránh nạp nhầm mô hình từ một cấu hình thí nghiệm khác.
+`outputs/actor_service.pth` is the SAC checkpoint for the weekly retail
+environment with a 26-dimensional state and a five-dimensional action. Before
+running the simulation, the backend validates the checkpoint dimensions to
+prevent a model trained under a different experimental configuration from being
+loaded accidentally.
 
-Các tham số nghiệp vụ mặc định nằm trong `config.py`. Người dùng nên thay đổi
-nhu cầu và hệ số mùa vụ trực tiếp trên Dashboard; chỉ sửa `config.py` khi cần
-thay đổi ràng buộc nền như sức chứa, chi phí hoặc giới hạn đặt hàng.
+Default business parameters are defined in `config.py`. Users should adjust
+normal demand and holiday multipliers through the dashboard. Edit `config.py`
+only when changing underlying constraints such as capacity, costs, or order
+limits.
 
-## Huấn luyện và đánh giá SAC
+## Training and evaluating SAC
 
-Huấn luyện lại checkpoint cho đúng môi trường tuần của Dashboard:
+Retrain the checkpoint for the dashboard's weekly environment:
 
 ```bash
 python pipeline.py --ep 200
 ```
 
-Chỉ đánh giá checkpoint hiện có trên kịch bản cố định:
+Evaluate the existing checkpoint on the fixed scenario:
 
 ```bash
 python pipeline.py --eval
 ```
 
-Pipeline và Dashboard dùng cùng kích thước trạng thái 26, hành động 5 và cùng
-đường dẫn `outputs/actor_service.pth`, vì vậy checkpoint mới có thể được nạp
-trực tiếp vào Dashboard 3D.
+The training pipeline and dashboard use the same 26-dimensional state,
+five-dimensional action, and `outputs/actor_service.pth` path. A newly trained
+checkpoint can therefore be loaded directly by the 3D dashboard.

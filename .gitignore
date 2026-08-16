@@ -14,6 +14,7 @@ dashboard/frontend/node_modules/
 dashboard/frontend/dist/
 
 # Ghi chú làm việc và kế hoạch nội bộ
+*.md
 *_GUIDE.md
 docs/
 plans/
