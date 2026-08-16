@@ -1,5 +1,4 @@
 # Reinforcement Learning for Inventory Replenishment
-![06-residual-sac-retail-replenishment](images/06-residual-sac-retail-replenishment.png)
 This project simulates weekly replenishment decisions for five product categories:
 iPhone, iPad, MacBook, Apple Watch, and AirPods. Its objective is to select
 appropriate order quantities based on current inventory, demand forecasts, and
